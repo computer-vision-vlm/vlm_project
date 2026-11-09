@@ -1,0 +1,19 @@
+vision_encoder:
+  name: google/siglip2-so400m-patch14-384
+  dtype: bfloat16
+
+language_model:
+  name: Qwen/Qwen3-1.7B
+  dtype: bfloat16
+  max_new_tokens: 16
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question.
+    - Preserve the original spelling when quoting text.
+    
+
