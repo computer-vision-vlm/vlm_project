@@ -1,0 +1,33 @@
+
+# configs/training.yaml
+
+experiment:
+  mode: D
+  seed: 42
+
+data:
+  train_path: data/vqa/train.jsonl
+  val_path: data/vqa/val.jsonl
+  batch_size: 1
+  num_workers: 0
+
+training:
+  epochs: 1
+  projector_lr: 0.001
+  lora_lr: 0.0001
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  gradient_accumulation_steps: 4
+  log_interval: 10
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  target_modules:
+    - q_proj
+    - v_proj
+
+checkpoint:
+  dir: checkpoints
+  baseline_b: checkpoints/B_projector.pt

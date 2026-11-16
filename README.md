@@ -31,7 +31,7 @@ flowchart TD
 ```
 
 텍스트 전용 LLM(Qwen3)과 동결된 비전 인코더(SigLIP2)를 직접 설계한 Projector로 연결해 VQA를 수행하는 VLM 프로젝트.
-비전 인코더와 LLM은 동결하고, Projector(와 이후 LoRA)만 학습한다.
+비전 인코더와 Qwen3 원본 가중치는 동결하고, 실험 모드에 따라 Projector 및 LoRA 어댑터를 학습한다.
 
 ```
 이미지 ──▶ SigLIP2 (동결) ──▶ Projector (학습) ──┐
@@ -39,17 +39,19 @@ flowchart TD
 질문 ────▶ 채팅 템플릿 ──▶ 토큰화 ──▶ 임베딩 ───┘
 ```
 
-## 현재 상태
+## 현재 상태 (feature/superwork 브랜치 기준)
 
 | 항목 | 상태 |
 |---|---|
-| 모델 모듈 (인코더, Projector, LLM, VLM) | 완료, 실행 검증 |
-| 데이터 수집 (`scripts/prepare_data.py`) | 완료: 학습 32,726 / 검증 3,407 |
-| 전처리·Dataset·Collator | 완료, 실행 검증 |
-| 배치 학습 forward / 배치 생성 | 완료, 실행 검증 |
-| 학습 스크립트 (`scripts/train.py`) | 예정 (루프는 8절 참고) |
-| 평가 스크립트, 지표 (Accuracy / MAE / EM / CER) | 예정 |
-| LoRA (실험 C, D) | 예정 |
+| 모델 모듈 (SigLIP2, Projector, Qwen3, VLM) | 실행 검증 완료 |
+| 전처리·Dataset·Collator | 소규모 CLEVR 데이터로 실행 검증 완료 |
+| 학습 (`scripts/train.py`) | B: Projector, C: LoRA, D: 공동 학습 실행 검증 완료 |
+| 체크포인트 | B/C/D 저장 및 평가 시 재로드 확인 |
+| 평가 (`scripts/evaluate.py`) | Teacher-forced NLL/토큰 정확도, 생성 기반 VQA Exact Match 구현·실행 검증 |
+| 공통 데이터 수집 (`scripts/prepare_data.py`) | **원격 main에 파일 없음**. README에 기록된 대규모 데이터 구성은 로컬 재현 미확인 |
+| 소규모 시험 데이터 | CLEVR 원본 JSON/이미지를 이용하여 JSONL로 변환해 검증 |
+
+> **범위:** 아래 1~11절은 공통 Baseline에 대한 원래 설명과 설계 기록을 대부분 유지했습니다. 현재 브랜치에서 실제 구현한 학습/평가 기능, 실행 명령, 검증 결과와 제약은 **12절**에 정리했습니다. 기존 문서의 계획 또는 과거 실험 기록을 이번 브랜치의 실측 결과로 해석하면 안 됩니다.
 
 ## 목차
 
@@ -64,39 +66,33 @@ flowchart TD
 9. [검증 방법](#9-검증-방법)
 10. [비전 인코더 교체](#10-비전-인코더-교체)
 11. [실험 계획](#11-실험-계획)
+12. [feature/superwork 학습·평가 구현 및 실행](#12-featuresuperwork-학습평가-구현-및-실행)
 
 ---
 
 ## 1. 프로젝트 구조
 
-```
+```text
 computer_vision_vlm/
+├── main.py                    # 모델·DataLoader 조립 및 학습 실행
 ├── configs/
-│   └── a_baseline.yaml        # 모델 이름, dtype, 시스템 프롬프트
-├── data/
-│   └── vqa/                   # git 제외 (스크립트로 재생성)
-│       ├── train.jsonl        # 학습 32,726건
-│       ├── val.jsonl          # 검증 3,407건
-│       ├── stats.json         # 출처·유형별 개수
-│       └── images/<source>/   # 이미지 14,005장, 1.9GB
+│   ├── a_baseline.yaml        # 공통 VLM 모델 설정
+│   └── training.yaml          # feature/superwork 학습 모드·옵티마이저 설정
+├── data/vqa/                  # Git 제외, 로컬에서 별도 준비
+│   ├── train.jsonl
+│   ├── val.jsonl
+│   └── images/...
 ├── scripts/
-│   └── prepare_data.py        # HF Hub에서 데이터 수집 → JSONL 생성
+│   ├── train.py               # B/C/D 학습 루프
+│   ├── evaluate.py            # A~D 평가 (teacher-forced/generate)
+│   └── prepare_clevr_smoke.py # 소규모 CLEVR 입력 준비용
 ├── src/
-│   ├── data/
-│   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 포함)
-│   │   ├── dataset.py         # VQADataset: JSONL 한 줄 → 샘플
-│   │   └── collator.py        # VQACollator: 샘플 목록 → 배치
-│   ├── models/
-│   │   ├── vision_encoder.py  # SigLIP2 (동결)
-│   │   ├── projector.py       # 2층 MLP (학습)
-│   │   ├── language_model.py  # Qwen3 (동결)
-│   │   └── vlm.py             # 세 모듈 결합, 임베딩 병합
-│   └── utils.py               # get_device
-└── notebooks/
-    ├── 00_preprocess.ipynb        # 전처리 단계별 확인 (프롬프트, 자리 확장, 정답 토큰)
-    ├── 01_vision_encoder.ipynb    # 인코더 출력 shape, 동결 확인
-    ├── 02_language_model.ipynb    # 텍스트 전용 생성 (구버전 API 사용, 갱신 필요)
-    └── 03_vlm.ipynb               # 전처리 → DataLoader → VLM 생성 확인
+│   ├── data/                  # preprocess.py, dataset.py, collator.py
+│   └── models/                # vision_encoder.py, projector.py, language_model.py,
+│                              # vlm.py, lora.py
+├── notebooks/                 # 공통 Baseline 시험용 노트북
+├── checkpoints/               # Git 제외, 학습 후 로컬 생성
+└── results/                   # Git 제외, 평가 후 로컬 생성
 ```
 
 ## 2. 환경 설정
@@ -109,7 +105,7 @@ git clone https://github.com/computer-vision-vlm/vlm_project.git
 uv sync
 ```
 
-의존성은 torch, transformers, pillow, pyyaml, ipykernel이다. 모델 가중치는 Hugging Face 캐시(`~/.cache/huggingface/hub`)에서 읽는다. 처음 한 번은 터미널에서 받아 두는 편이 빠르다.
+기본 의존성에 더해 LoRA 학습에는 `peft`가 필요하다. CUDA 환경별 패키지 설정도 확인한다. 모델 가중치는 Hugging Face 캐시(`~/.cache/huggingface/hub`)에서 읽는다. 처음 한 번은 터미널에서 받아 두는 편이 빠르다.
 
 ```bash
 hf download google/siglip2-so400m-patch14-384
@@ -119,7 +115,7 @@ hf download google/siglip2-so400m-patch14-384
 hf download Qwen/Qwen3-1.7B
 ```
 
-`data/vqa/`는 용량 때문에 git에 올리지 않는다. 클론한 뒤 3절의 스크립트로 직접 생성한다.
+`data/vqa/`는 용량 때문에 Git에 올리지 않는다. **현재 원격 main에는 3절에 서술된 `scripts/prepare_data.py`가 존재하지 않는다.** 실제 실행에 필요한 로컬 데이터 준비는 12절을 참고한다.
 
 `configs/a_baseline.yaml`:
 
@@ -145,7 +141,9 @@ language_model:
 
 ## 3. 데이터 준비
 
-`scripts/prepare_data.py`가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 5GB) 네 유형으로 정리한다.
+> **주의:** 이 절은 기존 README에 작성된 **데이터 수집 설계/기록**이며, 현재 Git 저장소에는 `scripts/prepare_data.py`가 없다. 아래 명령은 해당 스크립트를 별도로 확보하지 않은 상태에서는 실행할 수 없다.
+
+원래 계획된 `scripts/prepare_data.py`는 HF Hub의 공개 데이터셋에서 일부 shard를 받아(약 5GB) 네 유형으로 정리하는 방식이다.
 
 ```bash
 uv run --with pyarrow python scripts/prepare_data.py
@@ -568,7 +566,7 @@ answer = tokenizer.decode(out_ids[0], skip_special_tokens=True).strip()
 
 ## 8. 학습 루프
 
-저장·스케줄러 없이 루프만 보면 다음과 같다. `scripts/train.py`로 옮길 때 grad accumulation, warmup + cosine 스케줄, 검증 loss, 로그·저장을 붙인다.
+아래는 **기존 Baseline 문서의 최소 학습 루프 예시**이다. 현재 브랜치의 실제 구현은 `scripts/train.py`에 있으며, Gradient Accumulation, B/C/D 모드별 학습 파라미터 선택, 체크포인트 저장을 포함한다. 스케줄러·로그 등 아래 초기 계획에 적힌 모든 기능이 구현됐다는 의미는 아니다.
 
 ```python
 params = [p for p in vlm.parameters() if p.requires_grad]   # projector만 (C/D에서 LoRA를 붙이면 자동 포함)
@@ -665,12 +663,110 @@ processor   = AutoImageProcessor(name)         → 입력 해상도 자동 리�
 | C | B 가중치 고정 | 학습 | |
 | D | B 가중치에서 계속 학습 | 학습 | |
 
-A~D 모두 같은 `val.jsonl`로 평가한다. 평가 지표는 유형별로 count = Accuracy / MAE, attribute·spatial = Accuracy, ocr = EM / CER.
+A~D 모두 같은 `val.jsonl`로 평가한다. **현재 구현된 지표는 정답 토큰 NLL/정확도와 생성 답변의 간단한 Exact Match이며, 유형별 MAE/CER은 미구현이다.**
 
 사전학습 VLM, 사전학습된 Projector·멀티모달 LoRA 가중치, 최종 답변용 외부 VLM API는 사용하지 않는다.
 
-다음 작업 순서:
+초기 계획 중 학습/LoRA/기본 평가 파이프라인은 `feature/superwork`에서 구현·실행 검증했다. 유형별 확장 지표, 전체 데이터셋 확보 및 본격적인 성능 검증은 후속 작업이다.
 
-1. `scripts/train.py`: 8절 루프에 설정 파일, 스케줄러, 검증 loss, 로그(`train_log.jsonl`), `projector.pt` 저장 추가
-2. `scripts/evaluate.py`와 `src/metrics.py`: 왼쪽 패딩 생성 → 정규화 → 유형별 지표
-3. A, B 평가 후 `peft`로 LoRA를 붙여 C, D 진행
+
+## 12. feature/superwork 학습·평가 구현 및 실행
+
+이 절은 `feature/superwork` 브랜치에서 **실제로 실행해 검증한 범위**를 기록한다. 기존 공통 Baseline의 SigLIP2 및 Qwen3 원본 가중치는 동결하며, 실험 모드별로 Projector/LoRA만 학습한다.
+
+### 12-1. 실험 정의
+
+| 모드 | 초기 Projector | 학습 대상 | 저장 결과 |
+|---|---|---|---|
+| A | 랜덤 초기화 (평가 전용) | 없음 | 없음 |
+| B | 랜덤 초기화 | Projector | `checkpoints/B_projector.pt` |
+| C | B 체크포인트 로드 후 동결 | LoRA (`q_proj`, `v_proj`) | `checkpoints/C_lora/` |
+| D | B 체크포인트 로드 후 학습 재개 | Projector + LoRA | `checkpoints/D_projector.pt`, `checkpoints/D_lora/` |
+
+C와 D는 각각 B 체크포인트에서 시작한다. D는 C에서 학습한 LoRA를 이어받지 않는다. LoRA 예시 설정은 rank 8, alpha 16, dropout 0.05이며, 세부 설정은 `configs/training.yaml`을 참고한다.
+
+### 12-2. 환경 설정 (Windows / NVIDIA GPU에서 검증)
+
+```powershell
+uv sync
+uv run python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+실행 검증 환경: Windows, Python 3.11.8, RTX 4070 SUPER (12GB), PyTorch 2.11.0+cu128. CUDA 사용 가능 결과는 `True`였다. 이 수치는 **해당 개발 환경의 검증 기록**이며, 다른 장치에서의 동일 동작이나 성능을 보장하지 않는다.
+
+`pyproject.toml`/`uv.lock`에 CUDA PyTorch 인덱스 및 PEFT 버전이 반영되어 있어야 한다. CPU 전용 PyTorch가 설치되면 학습 전에 CUDA 빌드 설정을 확인한다. GPU 메모리 점유가 실험 중 약 11GB까지 올라간 적이 있으므로, 12GB 환경에서 대형 배치를 그대로 사용하지 않는다.
+
+### 12-3. 데이터 준비
+
+`src/data/dataset.py`는 `data/vqa/train.jsonl`, `data/vqa/val.jsonl`의 각 레코드에 있는 `image` 상대 경로에서 이미지를 읽는다. 최소 필드는 `image`, `question`, `answer`이다.
+
+```json
+{"image": "images/clevr/CLEVR_train_000000.png", "question": "Are there more big green things than large purple shiny cubes?", "answer": "yes"}
+```
+
+이는 데이터 형식 **예시**이다. 실제 학습에는 해당 PNG 파일도 정확한 경로에 있어야 한다.
+
+기존 CLEVR 질문 JSON과 이미지가 있다면 `scripts/prepare_clevr_smoke.py`로 작은 시험 데이터셋을 생성할 수 있다. 아래 경로는 사용자의 원본 파일 위치에 맞춰 바꾼다.
+
+```powershell
+uv run python scripts/prepare_clevr_smoke.py --source D:\superVLM\data\clevr --train-count 8 --val-count 4
+```
+
+위 스크립트는 **작동 확인용 작은 데이터셋**을 만드는 용도이며, 공통 README에 기록된 약 3만 건의 혼합 VQA 데이터셋 다운로드를 대체하지 않는다. `scripts/prepare_data.py`는 현재 원격 저장소에서 확인되지 않았으므로 별도로 확보하거나 구현해야 한다.
+
+### 12-4. 학습 실행
+
+`configs/training.yaml`에서 `experiment.mode`를 `B`, `C`, `D` 중 하나로 설정한 후 실행한다. B를 먼저 완료해야 C/D가 초기 Projector 체크포인트를 읽을 수 있다.
+
+```powershell
+uv run python main.py
+```
+
+실험용 설정: `batch_size: 1`, `epochs: 1`, `gradient_accumulation_steps: 4`. 학습 파라미터는 `scripts/train.py`에서 모드별로 선택하고, AdamW 및 Gradient Clipping을 적용한다.
+
+> A 모드는 학습 대상 파라미터가 없으므로 현재 `train.py`에서 학습용으로 실행하지 않는다. A는 평가 전용이다.
+
+### 12-5. 평가 실행
+
+```powershell
+# 정답 토큰에 대한 NLL 및 teacher-forced 토큰 정확도
+uv run python scripts/evaluate.py --mode all --metric teacher-forced
+
+# 실제 답변 생성 후 Exact Match 계산
+uv run python scripts/evaluate.py --mode all --metric generate
+
+# 두 평가 함께 수행
+uv run python scripts/evaluate.py --mode all --metric both
+
+# 검증 데이터 중 4개 질문 사용 (0은 전체)
+uv run python scripts/evaluate.py --mode all --metric generate --max-samples 4
+```
+
+평가기는 각 모드에 맞는 체크포인트를 로드하고, 모델별로 동일한 `val.jsonl`을 사용한다. 생성 평가는 `include_answer=False`로 정답을 모델 프롬프트에서 제외한다. `normalize_answer()`에서 `</think>` 이후 최종 응답을 사용하고, 공백·대소문자·일부 구두점·영문 숫자 표현을 정규화한 뒤 Exact Match를 계산한다. 이는 일반 VQA의 복수 정답 투표 지표나 OCR CER를 구현한 것이 아니다.
+
+출력은 Git에서 제외된 `results/`에 저장된다.
+
+- `evaluation_teacher_forced.json`, `.csv`: 모드별 정답 토큰 NLL·정확도
+- `evaluation_generate.json`, `.csv`: 모드별 생성 Exact Match
+- `evaluation_predictions.json`, `.csv`: 개별 질문·정답·생성 응답·정답 판정
+
+### 12-6. 소규모 실행 검증 결과 (2026-11-17)
+
+CLEVR **학습 질문 8개 / 검증 질문 4개**로 학습·평가 파이프라인을 점검했다. 아래 수치는 **스모크 테스트 결과**이며 모델 성능을 일반화할 수 없다.
+
+| 실험 | Teacher-forced NLL ↓ | 정답 토큰 정확도 ↑ | 생성 Exact Match ↑ |
+|---|---:|---:|---:|
+| A | 14.43679 | 25% | 25% (1/4) |
+| B | 15.85145 | 0% | 0% (0/4) |
+| C | 14.89216 | 0% | 0% (0/4) |
+| D | 13.36652 | 0% | 0% (0/4) |
+
+B와 D의 Projector 파라미터를 비교한 결과 각 계층 가중치/편향에서 최대 절댓값 차이 약 **0.002**가 관찰되어, D에서 Projector가 B 상태 이후 변경되었음을 확인했다. C 및 D는 LoRA 파라미터 생성과 학습 루프, 어댑터 저장·재로드까지 실행했다. 이 사실만으로 정답률 개선 또는 모든 파라미터의 올바른 동결 여부가 완전히 증명되는 것은 아니다.
+
+**제약 및 후속 작업:** 학습 데이터가 극히 작고, 답변 생성은 최대 16토큰이며, Qwen3의 Thinking 출력이 일부 토큰을 차지할 수 있다. 본격적인 비교를 위해서는 공통 데이터셋 확보, 더 큰 검증 세트, 학습/평가 프롬프트 일관성 확인 및 유형별 지표 추가가 필요하다.
+
+### 12-7. GitHub 제출 범위
+
+커밋 대상: `main.py`, `scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare_clevr_smoke.py`, `src/models/lora.py`, `configs/training.yaml`, `pyproject.toml`, `uv.lock`, 이 README와 `.gitignore` 등 실제 수정된 소스·설정 파일.
+
+커밋 제외: `data/vqa/`, `checkpoints/`, `results/`, `.venv/`, HF 캐시. 학습 가중치 파일은 저장 방법을 문서화하되 기본적으로 Git에 추가하지 않는다.
