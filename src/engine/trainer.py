@@ -18,6 +18,7 @@ class Trainer:
       max_grad_norm: float | None = 0.1,
       patience: int = 3,
       min_delta: float = 0.0,
+      restore_best: bool = True,
   ):
     self.scheduler = scheduler
     self.model = model
@@ -28,6 +29,7 @@ class Trainer:
     self.max_grad_norm = max_grad_norm
     self.patience = patience
     self.min_delta = min_delta
+    self.restore_best = restore_best
 
     self.trainable_parameters = [param for param in self.model.parameters() if param.requires_grad]
 
@@ -40,6 +42,7 @@ class Trainer:
     self.best_epoch = None
     self.bad_epochs = 0
     self.early_stopped = False
+    self.best_state = None  # best epoch의 학습 대상 파라미터 (CPU 사본)
 
   def _move_to_device(self, batch):
     """
@@ -166,6 +169,30 @@ class Trainer:
     return total_loss / total_tokens
 
 
+  def _snapshot_trainable(self):
+    """
+    학습 대상 파라미터만 CPU에 복사합니다.
+    B는 projector, C/D는 LoRA (및 projector)만 복사하므로 동결된 LLM 전체를 복사하지 않습니다.
+    """
+    return {
+      name: param.detach().cpu().clone()
+      for name, param in self.model.named_parameters()
+      if param.requires_grad
+    }
+
+  def _restore_trainable(self, state):
+    """
+    저장해 둔 학습 대상 파라미터를 모델에 되돌립니다.
+    """
+    params = dict(self.model.named_parameters())
+    missing = [name for name in state if name not in params]
+    if missing:
+      raise KeyError(f"복원할 파라미터를 모델에서 찾지 못했습니다: {missing[:3]}")
+
+    with torch.no_grad():
+      for name, value in state.items():
+        params[name].copy_(value.to(device=params[name].device, dtype=params[name].dtype))
+
   def fit(self, epochs: int):
     """학습과 검증을 반복하고 검증 loss로 early stopping을 판단합니다."""
     if epochs < 1:
@@ -195,6 +222,7 @@ class Trainer:
         self.best_val_loss = val_loss
         self.best_epoch = epoch + 1
         self.bad_epochs = 0
+        self.best_state = self._snapshot_trainable()
       else:
         self.bad_epochs += 1
 
@@ -207,6 +235,7 @@ class Trainer:
         "val_loss": val_loss,
         "lr": lr,
         "bad_epochs": self.bad_epochs,
+        "improved": improved,
       })
 
       tqdm.write(
@@ -227,12 +256,21 @@ class Trainer:
         )
         break
 
+    # 마지막 epoch가 best가 아니면 best epoch의 가중치로 되돌립니다.
+    last_epoch = self.history[-1]["epoch"]
+    if self.restore_best and self.best_state is not None and last_epoch != self.best_epoch:
+      self._restore_trainable(self.best_state)
+      tqdm.write(
+        f"best epoch {self.best_epoch} 가중치로 복원했습니다 "
+        f"(val_loss={self.best_val_loss:.4f}, 마지막 epoch {last_epoch})."
+      )
+
     return self.history
 
 
   def get_trained_model(self):
     """
-    학습이 완료된 모델 반환
+    학습이 완료된 모델 반환 (restore_best=True면 best epoch 가중치가 적용된 상태)
     """
     return self.model
 
