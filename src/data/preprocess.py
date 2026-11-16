@@ -23,7 +23,7 @@ class VQAPreprocessor:
     if self.system_prompt:
         messages.append({"role": "system", "content": self.system_prompt})
 
-    # user의 질문을 메시지에 추가
+    # user의 질문을 메시지에 추가, 이미지 토큰을 포함하여 LLM이 이미지와 질문을 함께 처리하도록 유도
     messages.append({"role": "user", "content": f"{self.image_token}\n" + question})
 
     return self.tokenizer.apply_chat_template(

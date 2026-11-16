@@ -6,8 +6,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "ipykernel>=7.4.0",
+    "peft>=0.21.2",
     "pillow>=13.0.0",
     "pyyaml>=6.0.3",
     "torch>=2.15.0",
+    "tqdm>=4.70.1",
     "transformers>=5.22.1",
 ]

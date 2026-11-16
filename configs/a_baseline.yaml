@@ -1,7 +1,7 @@
+seed: 0
 vision_encoder:
   name: google/siglip2-so400m-patch14-384
   dtype: bfloat16
-
 language_model:
   name: Qwen/Qwen3-1.7B
   dtype: bfloat16
@@ -15,5 +15,6 @@ language_model:
     - Use digits for numerical answers.
     - Answer in the same language as the question.
     - Preserve the original spelling when quoting text.
-    
-
+data:
+  batch_size: 2
+  num_workers: 0

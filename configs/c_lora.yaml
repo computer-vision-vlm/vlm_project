@@ -1,0 +1,41 @@
+seed: 0
+vision_encoder:
+  name: google/siglip2-so400m-patch14-384
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-1.7B
+  dtype: bfloat16
+  max_new_tokens: 16
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question.
+    - Preserve the original spelling when quoting text.
+data:
+  batch_size: 2
+  num_workers: 0
+optimizer:
+  lr: 0.0001
+  weight_decay: 1.0e-05
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 3
+  max_grad_norm: 1.0
+  patience: 3
+  min_delta: 0.001
+projector_path: outputs/b_alignment/projector.pt
+lora:
+  task_type: CAUSAL_LM
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj
+  bias: none
+output_dir: outputs/c_lora
