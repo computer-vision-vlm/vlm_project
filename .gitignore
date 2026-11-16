@@ -15,3 +15,7 @@ data/vqa/
 
 # IDE
 .idea/
+
+# archives / OS files
+*.tar
+.DS_Store
