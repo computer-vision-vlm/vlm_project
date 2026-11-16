@@ -770,3 +770,57 @@ B와 D의 Projector 파라미터를 비교한 결과 각 계층 가중치/편향
 커밋 대상: `main.py`, `scripts/train.py`, `scripts/evaluate.py`, `scripts/prepare_clevr_smoke.py`, `src/models/lora.py`, `configs/training.yaml`, `pyproject.toml`, `uv.lock`, 이 README와 `.gitignore` 등 실제 수정된 소스·설정 파일.
 
 커밋 제외: `data/vqa/`, `checkpoints/`, `results/`, `.venv/`, HF 캐시. 학습 가중치 파일은 저장 방법을 문서화하되 기본적으로 Git에 추가하지 않는다.
+
+## 학습·평가 파이프라인 구현 현황 및 향후 과제
+
+### 1. 구현 개요
+
+본 브랜치(`feature/superwork`)에서는 기존 SigLIP2–Projector–Qwen3 기반 VLM에 독립적인 학습 및 평가 파이프라인을 추가하였다.
+
+비전 인코더와 Qwen3의 사전학습 가중치는 동결하며, 실험 설정에 따라 Projector와 LoRA 어댑터를 선택적으로 학습한다.
+
+| 실험 | Projector | LoRA |
+|---|---|---|
+| A | 랜덤 초기화, 학습 없음 | 없음 |
+| B | 학습 | 없음 |
+| C | B 체크포인트에서 초기화 후 동결 | 학습 |
+| D | B 체크포인트에서 초기화 후 추가 학습 | 학습 |
+
+주요 구현 파일은 `main.py`, `scripts/train.py`, `scripts/evaluate.py`, `src/models/lora.py`이다. `scripts/prepare_clevr_smoke.py`는 실행 검증을 위한 소규모 CLEVR 데이터셋 생성에 사용한다.
+
+### 2. 현재 검증 상태
+
+로컬 CUDA 환경에서 B·C·D 학습, 체크포인트 저장 및 로드, A~D 평가 실행을 확인하였다.
+
+평가는 다음 두 방식을 지원한다.
+
+- **Teacher-forced:** 검증 정답 토큰에 대한 NLL과 토큰 예측 정확도 측정
+- **Generate:** 이미지와 질문만 입력해 답변을 생성하고, 정규화한 정답과 Exact Match 비교
+
+시험용 CLEVR 데이터는 학습 8개, 검증 4개 샘플을 사용하였다. 생성 기반 평가에서 A는 1/4, B·C·D는 각각 0/4의 정답을 기록하였다.
+
+**이 결과는 파이프라인의 정상 작동을 확인하기 위한 Smoke Test이며, 실험별 실제 성능을 비교하거나 학습 효과를 입증하기에는 데이터가 부족하다.**
+
+### 3. 실행 시 유의사항
+
+- **실험 순서:** C와 D는 B에서 학습한 Projector 체크포인트를 사용하므로 B를 먼저 실행해야 한다.
+- **GPU 메모리:** SigLIP2 SO400M과 Qwen3-1.7B 조합은 메모리 사용량이 크다. RTX 4070 SUPER 12GB 환경에서는 배치 크기 1, Gradient Accumulation 4로 실행 검증하였다.
+- **모델 동결:** 모든 실험에서 비전 인코더와 Qwen3의 원본 가중치는 동결하며, 실험 대상에 해당하는 파라미터만 갱신한다.
+- **체크포인트:** Projector와 LoRA는 별도로 저장한다. 현재 같은 실험을 재실행하면 기존 체크포인트를 덮어쓸 수 있다.
+- **평가 방식:** Teacher-forced 토큰 정확도와 생성 기반 VQA Exact Match는 서로 다른 지표이므로 직접적으로 동일하게 해석해서는 안 된다.
+- **답변 생성:** Qwen3의 Thinking 출력과 불필요한 구두점은 평가 시 일부 정규화한다. 생성 길이 제한에 따라 답변이 잘릴 수 있다.
+- **데이터 관리:** `data/vqa/`, `checkpoints/`, `results/`는 Git에서 제외된다. 다른 환경에서는 데이터와 학습 체크포인트를 별도로 준비해야 한다.
+- **설정:** 학습 모드는 `configs/training.yaml`의 `experiment.mode`에서 선택한다. A는 학습 대상이 없는 평가 전용 모드이다.
+
+### 4. 향후 개발 방향
+
+1. **학습 데이터 확대:** 현재 CLEVR Smoke Test에서 실제 학습용 VQA 데이터셋으로 확장하고, 학습·검증 분할 및 데이터 품질을 확인한다.
+2. **정량적 성능 비교:** 동일한 데이터와 조건에서 A~D를 평가하여 학습 방식에 따른 성능 차이를 비교한다.
+3. **학습 안정성 개선:** 학습률 스케줄러, 검증 Loss 추적, 최적 체크포인트 저장, 학습 로그 기록 등의 기능을 추가한다.
+4. **생성 품질 개선:** Qwen3의 Thinking 모드 및 프롬프트 구성을 점검하고, 짧은 정답을 안정적으로 생성하도록 개선한다.
+5. **학습 효율 최적화:** GPU 메모리 사용량과 학습 시간을 측정하고, 필요에 따라 Mixed Precision, Gradient Checkpointing 등을 검토한다.
+6. **팀 구현 비교 및 통합:** 다른 브랜치의 Projector 구조, LoRA 설정, 학습 전략과 성능을 비교한 뒤 최종 통합 방향을 결정한다.
+
+### 5. 현재 구현 범위
+
+이 브랜치는 **VLM 학습·평가 시스템의 구현 및 소규모 실행 검증**을 완료한 상태이다. 충분한 규모의 데이터셋을 이용한 성능 최적화와 최종 모델 선정은 후속 작업 범위에 포함된다.
