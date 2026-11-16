@@ -16,16 +16,16 @@ language_model:
     - Answer in the same language as the question.
     - Preserve the original spelling when quoting text.
 data:
-  batch_size: 2
-  num_workers: 0
+  batch_size: 4          # A40(48GB) 기준. RTX 4090(24GB)이면 2
+  num_workers: 4         # Pod vCPU 수 이하 (vCPU 4개면 3)
 optimizer:
-  lr: 0.0001
-  weight_decay: 1.0e-05
+  lr: 0.0002             # batch 4 기준. batch 2면 0.0001
+  weight_decay: 0.0
 scheduler:
   warmup_ratio: 0.05
 training:
   epochs: 3
   max_grad_norm: 1.0
-  patience: 3
+  patience: 1            # epochs 3에서 patience 3이면 early stopping이 걸리지 않음
   min_delta: 0.001
 projector_path: outputs/b_alignment/projector.pt
