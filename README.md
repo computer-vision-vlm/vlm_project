@@ -44,7 +44,7 @@ flowchart TD
 | 항목 | 상태 |
 |---|---|
 | 모델 모듈 (인코더, Projector, LLM, VLM) | 완료, 실행 검증 |
-| 데이터 수집 (`scripts/prepare_data.py`) | 완료: 학습 32,726 / 검증 3,407 |
+| 데이터 수집 (`scripts/download_data.py`) | 완료: 학습 32,726 / 검증 3,372 / 테스트 1,800 |
 | 전처리·Dataset·Collator | 완료, 실행 검증 |
 | 배치 학습 forward / 배치 생성 | 완료, 실행 검증 |
 | 학습 스크립트 (`scripts/train.py`) | 예정 (루프는 8절 참고) |
@@ -76,11 +76,13 @@ computer_vision_vlm/
 ├── data/
 │   └── vqa/                   # git 제외 (스크립트로 재생성)
 │       ├── train.jsonl        # 학습 32,726건
-│       ├── val.jsonl          # 검증 3,407건
-│       ├── stats.json         # 출처·유형별 개수
-│       └── images/<source>/   # 이미지 14,005장, 1.9GB
+│       ├── val.jsonl          # 검증 3,372건
+│       ├── test.jsonl         # 테스트 1,800건 (train/val과 겹치지 않는 별도 세트)
+│       ├── stats.json         # train/val 출처·유형별 개수
+│       ├── test_stats.json    # test 출처·유형별 개수, 제외 사유
+│       └── images/<source>/   # 이미지 15,805장, 2.1GB
 ├── scripts/
-│   └── prepare_data.py        # HF Hub에서 데이터 수집 → JSONL 생성
+│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성 (한 번에)
 ├── src/
 │   ├── data/
 │   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 포함)
@@ -145,27 +147,56 @@ language_model:
 
 ## 3. 데이터 준비
 
-`scripts/prepare_data.py`가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 5GB) 네 유형으로 정리한다.
+`scripts/download_data.py` 하나가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 5GB) 네 유형으로 정리하고 train / val / test를 모두 만든다. 명령 한 줄이면 된다.
 
 ```bash
-uv run --with pyarrow python scripts/prepare_data.py
+uv run --with pyarrow python scripts/download_data.py
 ```
 
-| 출처 | 유형 | 선별 규칙 | 분할 |
-|---|---|---|---|
-| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 공식: val_balanced → train, testdev → val |
-| VQAv2 | count, attribute | `how many` + 숫자 답 → 수량, `what color` → 속성 | 이미지 id 해시 9:1 |
-| TallyQA | count | 전부 counting | 이미지 해시 9:1 |
-| TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train → train, validation → val |
-| CLEVR | count, attribute, spatial | `question_type`으로 분류 | 이미지 해시 9:1 |
+스크립트는 세 단계를 이 순서로 실행한다.
 
-| 유형 | train | val |
+| 단계 | 하는 일 | 결과 |
 |---|---|---|
-| count (수량) | 11,031 | 1,128 |
-| attribute (속성) | 9,914 | 1,079 |
-| spatial (공간) | 7,781 | 800 |
-| ocr (문자) | 4,000 | 400 |
-| 합계 | 32,726 | 3,407 |
+| 1. `train` | 출처별 shard에서 train / val 문항을 고른다 | `train.jsonl`, `val.jsonl`, `stats.json` |
+| 2. `test` | 1단계가 쓰지 않은 shard(이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다. train/val과 같은 이미지 id이거나 내용 해시(dHash, 해밍 거리 4 이하)가 거의 같은 사진은 뺀다 | `test.jsonl`, `test_stats.json` |
+| 3. `dedup` | val 중 train과 같은 사진을 쓰는 문항을 뺀다 (출처가 달라도 같은 원본 사진, 예: TallyQA와 GQA가 같은 Visual Genome 사진을 쓰는 경우) | `val.jsonl`, `stats.json` 갱신 |
+
+| 출처 | 유형 | 선별 규칙 | train / val | test |
+|---|---|---|---|---|
+| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 공식: val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
+| VQAv2 | count, attribute | `how many` + 숫자 답 → 수량, `what color` → 속성 | validation shard 0~9, 이미지 id 해시 9:1 | validation shard 10, 11 |
+| TallyQA | count | 전부 counting | test shard 0~1, 이미지 해시 9:1 | test shard 2 |
+| TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
+| CLEVR | count, attribute, spatial | `question_type`으로 분류 | val shard 0~1, 이미지 해시 9:1 | val shard 2 |
+
+| 유형 | train | val | test |
+|---|---|---|---|
+| count (수량) | 11,031 | 1,099 | 600 |
+| attribute (속성) | 9,914 | 1,074 | 600 |
+| spatial (공간) | 7,781 | 800 | 400 |
+| ocr (문자) | 4,000 | 399 | 200 |
+| 합계 | 32,726 | 3,372 | 1,800 |
+
+- 이미지 수는 train 12,704장, val 1,283장, test 1,800장이다.
+- test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
+- 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
+
+자주 쓰는 옵션:
+
+| 옵션 | 설명 |
+|---|---|
+| `--out data/vqa` | 저장 폴더 |
+| `--steps train test dedup` | 일부 단계만 실행 (예: `--steps dedup`). 순서는 항상 train → test → dedup |
+| `--overwrite` | 기본은 이미 있는 `train/val/test.jsonl`을 덮어쓰지 않고 멈춘다. 다시 만들려면 이 옵션이나 빈 `--out` 폴더를 쓴다 |
+| `--cap`, `--val-cap`, `--test-cap` | 출처×유형별 최대 문항 수 (기본 4000 / 400 / 200) |
+| `--sources` | 일부 출처만 (기본: gqa vqav2 tallyqa textvqa clevr) |
+| `--*-shards` | 출처별로 train/val에 쓸 shard 수. test는 그 다음 shard를 쓴다 |
+
+재현성: 시드(0)와 이미지 id 해시 분할을 쓰므로 **기본 인자로 빈 폴더에 실행하면 지금과 같은 데이터가 만들어진다.** 단, 다음 경우에는 달라질 수 있다.
+
+- HF 데이터셋 저장소가 업데이트된 경우 (`revision`을 고정하지 않았다)
+- `--sources`나 shard 수를 바꾼 경우 (출처 사이에 난수 상태를 이어서 쓴다)
+- PNG 원본(CLEVR)은 JPEG로 바꿔 저장하므로, Pillow 버전에 따라 파일 바이트가 조금 다를 수 있다 (화면상 차이는 없다)
 
 JSONL 한 줄의 형식:
 
@@ -177,8 +208,8 @@ JSONL 한 줄의 형식:
 
 - `image`는 `data/vqa/` 기준 상대 경로, `answer`는 소문자 학습 타깃(수량은 숫자 문자열), `answers`는 원본 정답 후보(EM 투표·CER 분석용)다.
 - 자체 분할한 출처는 이미지 단위로 나눠 train과 val에 같은 이미지가 없다.
-- 이미지는 원본 형식 그대로 둔다. Dataset이 열 때 RGB로 바꾸고 processor가 리사이즈·정규화하므로 JPEG/PNG가 섞여 있어도 모델 입력은 같다. PNG로 통일해도 화질 이득은 없고 용량만 3~5배 늘어난다.
-- 개수 조절은 `--cap`(train 상한), `--val-cap`, `--sources`, 출처별 `--*-shards` 인자로 한다.
+- test는 `"split": "test"`, id가 `<source>_test_<qid>` 형식이다.
+- 이미지는 모두 `.jpg`로 저장한다. JPEG 원본은 바이트 그대로 두고, PNG 원본(CLEVR)만 JPEG(quality 92)로 바꾼다. Dataset이 열 때 RGB로 바꾸고 processor가 리사이즈·정규화하므로 모델 입력에는 차이가 없다. PNG로 통일해도 화질 이득은 없고 용량만 3~5배 늘어난다.
 
 ## 4. 전처리: VQAPreprocessor
 
