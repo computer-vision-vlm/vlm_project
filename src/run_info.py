@@ -1,4 +1,5 @@
-"""실험 기록용 정보 수집: 파라미터 수, 데이터 수, 학습 시간, GPU 환경."""
+"""실험 기록용 정보 수집: 파라미터 수, 데이터 수, 학습 시간, GPU 환경, 검증 평가 결과."""
+import hashlib
 import json
 import os
 import platform
@@ -176,3 +177,34 @@ def print_run_summary(run_info: dict):
         + f" | torch {env['torch']}, transformers {env['transformers']}, peft {env['peft']}",
     ]
     print("\n".join(lines))
+
+
+def save_evaluation(output_dir, val_result, *, config, dataset_path, device, batch_size, elapsed_seconds=None):
+    """검증 평가 결과를 문항별 예측(val_predictions.jsonl)과 지표(val_metrics.json)로 저장한다.
+
+    문항별 예측은 실패 사례·유형별 분석에, 지표 파일은 A~C 비교표에 쓴다.
+    어떤 데이터와 생성 설정으로 나온 점수인지 metadata에 함께 남긴다.
+    """
+    output_dir, dataset_path = Path(output_dir), Path(dataset_path)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    predictions_path = output_dir / "val_predictions.jsonl"
+    with open(predictions_path, "w", encoding="utf-8") as f:
+        for row in val_result["predictions"]:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    metadata = {
+        "finished_at": datetime.now().isoformat(timespec="seconds"),
+        "dataset": dataset_path.name,
+        "dataset_sha256": hashlib.sha256(dataset_path.read_bytes()).hexdigest(),
+        "samples": len(val_result["predictions"]),
+        "vision_backbone": config["vision_encoder"]["name"],
+        "language_backbone": config["language_model"]["name"],
+        "generation": {"max_new_tokens": config["language_model"]["max_new_tokens"], "do_sample": False,
+                       "num_beams": 1, "padding_side": "left", "enable_thinking": False},
+        "batch_size": batch_size,
+        "elapsed_seconds": elapsed_seconds,
+        "environment": gpu_environment(device),
+    }
+    metrics_path = output_dir / "val_metrics.json"
+    metrics_path.write_text(json.dumps({"metadata": metadata, "metrics": val_result["metrics"]},
+                                       ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return predictions_path, metrics_path
