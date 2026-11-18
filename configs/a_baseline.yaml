@@ -1,9 +1,9 @@
 seed: 0
 vision_encoder:
-  name: google/siglip2-so400m-patch14-384
+  name: google/siglip2-so400m-patch16-512   # 512px, 이미지 토큰 1,024개
   dtype: bfloat16
 language_model:
-  name: Qwen/Qwen3-1.7B
+  name: Qwen/Qwen3-4B
   dtype: bfloat16
   max_new_tokens: 16
   system_prompt: |-

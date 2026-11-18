@@ -39,6 +39,7 @@ def count_data(dataset) -> dict:
     rows = dataset.data if hasattr(dataset, "data") else [dataset.dataset.data[i] for i in dataset.indices]
     return {
         "samples": len(rows),
+        "images": len({r.get("image") for r in rows}),   # 보고서 필수 항목: 학습·검증 이미지 수
         "by_type": dict(sorted(Counter(r.get("type") for r in rows).items())),
         "by_source": dict(sorted(Counter(r.get("source") for r in rows).items())),
     }
