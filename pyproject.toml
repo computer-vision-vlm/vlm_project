@@ -9,7 +9,9 @@ dependencies = [
     "peft>=0.21.2",
     "pillow>=13.0.0",
     "pyyaml>=6.0.3",
+    "scikit-learn>=1.9.1",
     "torch>=2.15.0",
+    "torchmetrics>=1.8.2",
     "tqdm>=4.70.1",
     "transformers>=5.22.1",
 ]
