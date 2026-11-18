@@ -5,7 +5,7 @@ vision_encoder:
 language_model:
   name: Qwen/Qwen3-4B
   dtype: bfloat16
-  max_new_tokens: 16
+  max_new_tokens: 32
   system_prompt: |-
     Answer the question as briefly and accurately as possible.
 
