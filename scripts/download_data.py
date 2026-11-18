@@ -3,9 +3,10 @@ VQA 데이터 다운로드·정리 스크립트 (train / val / test를 한 번�
 
 공개 VQA 데이터셋의 일부 shard를 HF Hub에서 받아 네 유형(count / attribute / spatial / ocr)으로 정리한다.
 결과: data/vqa/{train,val,test}.jsonl, stats.json, test_stats.json, images/<source>/<id>.jpg
+      (4단계는 train.jsonl에 문항을 추가하고, 추가분 기록 train_extra.jsonl과 extra_stats.json을 남긴다)
 
 실행:  uv run --with pyarrow python scripts/download_data.py
-       (단계 일부만: --steps train test dedup 중 선택. 기본은 세 단계를 이 순서대로 모두 실행)
+       (단계 일부만: --steps train test dedup extra 중 선택. 기본은 네 단계를 이 순서대로 모두 실행)
 
 단계
   1) train : 출처별 shard에서 train / val 문항을 고른다.
@@ -13,6 +14,9 @@ VQA 데이터 다운로드·정리 스크립트 (train / val / test를 한 번�
   2) test  : 1단계가 쓰지 않은 shard(또는 이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다.
              train/val과 같은 이미지 id이거나 내용 해시(dHash)가 거의 같은 사진은 뺀다.
   3) dedup : val 중 train과 같은 사진(출처가 달라도, 예: TallyQA와 GQA의 Visual Genome 사진)을 쓰는 문항을 뺀다.
+  4) extra : 1~3단계가 쓰지 않은 shard에서 새 이미지의 문항을 골라 train.jsonl에 추가한다.
+             train/val/test와 이미지 id가 같거나 val/test와 내용 해시가 거의 같은 사진은 뺀다.
+             val.jsonl, test.jsonl은 바꾸지 않는다.
 
 출처별 사용 shard (기본값)
   출처     | train / val                               | test
@@ -21,6 +25,9 @@ VQA 데이터 다운로드·정리 스크립트 (train / val / test를 한 번�
   TallyQA  | test 0~1                                  | test 2
   TextVQA  | train 0~3 → train, validation 0 → val     | validation 1
   CLEVR    | val 0~1                                   | val 2
+
+extra 단계 shard (목표 문항 수를 채울 때까지 앞에서부터 차례로 읽는다)
+  GQA train_balanced 0~ / VQAv2 validation 12~ / TallyQA test 3~ / TextVQA train 4~ / CLEVR val 3~
 
 JSONL 한 줄 = {"id", "image", "question", "answer", "answers", "type", "source", "split"}
   image   : data/vqa 기준 상대 경로
@@ -50,7 +57,7 @@ from PIL import Image
 
 SEED = 0
 TYPES = ("count", "attribute", "spatial", "ocr")
-STEPS = ("train", "test", "dedup")
+STEPS = ("train", "test", "dedup", "extra")
 
 GQA_REPO = "lmms-lab/GQA"
 VQAV2_REPO = "lmms-lab/VQAv2"
@@ -508,13 +515,220 @@ def dedup_val(out: Path, a, hasher: ImageHasher):
     stats_path.write_text(json.dumps(dict(sorted(stats.items())), indent=2))
 
 
+# ============================================================================= 4단계: train 추가
+# 출처×유형별 추가 문항 수. 정확도가 낮은 유형(공간, 문자)과 실사진 출처에 더 많이 배정했다.
+EXTRA_CAPS = {
+    ("gqa", "attribute"): 3000, ("gqa", "spatial"): 4000,
+    ("vqav2", "attribute"): 3000, ("vqav2", "count"): 2000,
+    ("textvqa", "ocr"): 6000,
+    ("tallyqa", "count"): 2000,
+    ("clevr", "count"): 1000, ("clevr", "spatial"): 1000,
+}
+# 이미지 하나에서 유형별로 고를 최대 문항 수. 문항보다 서로 다른 이미지 수를 늘리는 것이 목적이다.
+EXTRA_PER_IMAGE = {"gqa": 1, "vqav2": 1, "textvqa": 2, "tallyqa": 1, "clevr": 1}
+
+
+class ExtraWriter:
+    """기존 train/val/test와 겹치지 않는 새 이미지에서만 train 문항을 추가한다."""
+
+    def __init__(self, out: Path, used_ids: dict[str, set], index: NearDuplicateIndex, rng: random.Random):
+        self.out = out
+        self.used_ids = used_ids                  # 출처별 train/val/test 이미지 id
+        self.index = index                        # val/test 이미지 해시 (내용이 같은 사진 차단)
+        self.rng = rng
+        self.rows: list[dict] = []
+        self.count = collections.Counter()        # (source, type) → 개수
+        self.per_image = collections.Counter()    # (source, image_id, type) → 개수
+        self.image_ok: dict[tuple[str, str], bool] = {}
+        self.skipped = collections.Counter()
+        self.shards: dict[str, list[str]] = collections.defaultdict(list)
+
+    def full(self, source: str, typ: str | None = None) -> bool:
+        keys = [k for k in EXTRA_CAPS if k[0] == source and (typ is None or k[1] == typ)]
+        return all(self.count[k] >= EXTRA_CAPS[k] for k in keys)
+
+    def _check_image(self, source: str, image_id: str, data: bytes) -> bool:
+        """처음 보는 이미지면 id·내용 해시로 기존 데이터와 겹치는지 확인하고 저장한다."""
+        key = (source, image_id)
+        if key in self.image_ok:
+            return self.image_ok[key]
+        ok = False
+        if image_id in self.used_ids.get(source, set()):
+            self.skipped["same id as train/val/test"] += 1
+        else:
+            image = Image.open(io.BytesIO(data)).convert("RGB")
+            if self.index.is_duplicate(dhash(image)):
+                self.skipped["near-duplicate of val/test image"] += 1
+            else:
+                path = self.out / f"images/{source}/{image_id}.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if is_jpeg(data):
+                    path.write_bytes(data)                 # JPEG 원본 그대로
+                else:
+                    image.save(path, quality=92)
+                ok = True
+        self.image_ok[key] = ok
+        return ok
+
+    def add(self, *, source, typ, image_id, data, question, answer, answers=None, qid=None) -> bool:
+        answer = str(answer).strip().lower()
+        if not answer or (source, typ) not in EXTRA_CAPS or self.full(source, typ):
+            return False
+        if self.per_image[(source, image_id, typ)] >= EXTRA_PER_IMAGE[source]:
+            return False
+        if not self._check_image(source, image_id, data):
+            return False
+        self.rows.append({"id": f"{source}_{qid}", "image": f"images/{source}/{image_id}.jpg",
+                          "question": question.strip(), "answer": answer, "answers": answers,
+                          "type": typ, "source": source, "split": "train"})
+        self.count[(source, typ)] += 1
+        self.per_image[(source, image_id, typ)] += 1
+        return True
+
+
+# 추가 문항은 1~3단계가 쓰지 않은 shard에서만 고른다. 정해진 순서로 shard를 읽다가 목표 수를 채우면 멈춘다.
+def extra_gqa(w: ExtraWriter, a):
+    """GQA train_balanced (1~3단계는 val_balanced·testdev만 사용)."""
+    by_image = gqa_questions_by_image("train_balanced_instructions/train-00000-of-00001.parquet")
+    for i in range(21):
+        if w.full("gqa"):
+            break
+        f = f"train_balanced_images/train-{i:05d}-of-00021.parquet"
+        w.shards["gqa"].append(f)
+        for img in shard(GQA_REPO, f):
+            qs = by_image.get(img["id"])
+            if not qs:
+                continue
+            w.rng.shuffle(qs)
+            for typ, r in qs:
+                w.add(source="gqa", typ=typ, image_id=img["id"], data=img_bytes(img["image"]),
+                      question=r["question"], answer=r["answer"], qid=r["id"])
+
+
+def extra_vqav2(w: ExtraWriter, a):
+    for i in range(a.vqav2_shards + 2, 68):              # +2: test가 쓰는 shard
+        if w.full("vqav2"):
+            break
+        f = f"data/validation-{i:05d}-of-00068.parquet"
+        w.shards["vqav2"].append(f)
+        for r in shard(VQAV2_REPO, f):
+            ans = r["multiple_choice_answer"].strip().lower()
+            typ = vqav2_type(r["question_type"], ans)
+            if typ is None:
+                continue
+            w.add(source="vqav2", typ=typ, image_id=str(r["image_id"]), data=img_bytes(r["image"]),
+                  question=r["question"], answer=ans, answers=[x["answer"] for x in literal(r["answers"])],
+                  qid=r["question_id"])
+
+
+def extra_tallyqa(w: ExtraWriter, a):
+    for i in range(a.tallyqa_shards + 1, 19):            # +1: test가 쓰는 shard
+        if w.full("tallyqa"):
+            break
+        f = f"data/test-{i:05d}-of-00019.parquet"
+        w.shards["tallyqa"].append(f)
+        for k, r in enumerate(shard(TALLYQA_REPO, f)):
+            image_id = f"{i:02d}_{k:05d}"
+            qas = literal(r["qa"])
+            w.rng.shuffle(qas)
+            for j, qa in enumerate(qas):
+                w.add(source="tallyqa", typ="count", image_id=image_id, data=img_bytes(r["image"]),
+                      question=qa["question"], answer=str(qa["answer"]), qid=f"{image_id}_{j}")
+
+
+def extra_textvqa(w: ExtraWriter, a):
+    for i in range(a.textvqa_train_shards, 20):
+        if w.full("textvqa"):
+            break
+        f = f"data/train-{i:05d}-of-00020.parquet"
+        w.shards["textvqa"].append(f)
+        for r in shard(TEXTVQA_REPO, f):
+            picked = textvqa_answer(r)
+            if picked is None:
+                continue
+            ans, answers = picked
+            w.add(source="textvqa", typ="ocr", image_id=r["image_id"], data=img_bytes(r["image"]),
+                  question=r["question"], answer=ans, answers=answers, qid=r["question_id"])
+
+
+def extra_clevr(w: ExtraWriter, a):
+    for i in range(a.clevr_shards + 1, 15):              # +1: test가 쓰는 shard
+        if w.full("clevr"):
+            break
+        f = f"shard_{i:05d}.parquet"
+        w.shards["clevr"].append(f)
+        rows = list(enumerate(shard(CLEVR_REPO, f)))
+        w.rng.shuffle(rows)                              # 한 이미지의 문항이 연달아 있어 순서를 섞는다
+        for k, r in rows:
+            typ = clevr_type(r["question_type"], r["question"])
+            if typ is None:
+                continue
+            w.add(source="clevr", typ=typ, image_id=Path(r["filename"]).stem, data=img_bytes(r["image"]),
+                  question=r["question"], answer=r["answer"], qid=f"{i}_{k}")
+
+
+EXTRA_SOURCES = {"gqa": extra_gqa, "vqav2": extra_vqav2, "tallyqa": extra_tallyqa,
+                 "textvqa": extra_textvqa, "clevr": extra_clevr}
+
+
+def build_extra(out: Path, a, hasher: ImageHasher):
+    """새 이미지의 문항을 train.jsonl에 추가한다. 추가분은 train_extra.jsonl에도 따로 남긴다. val/test는 바꾸지 않는다."""
+    print("\n#### 4단계: train 추가", flush=True)
+    splits = {s: read_jsonl(out / f"{s}.jsonl") for s in ("train", "val", "test")}
+    # 다시 실행할 때는 이전에 추가한 문항을 빼고 1단계 결과에서 새로 고른다.
+    extra_path = out / "train_extra.jsonl"
+    previous = {r["id"] for r in read_jsonl(extra_path)} if extra_path.exists() else set()
+    splits["train"] = [r for r in splits["train"] if r["id"] not in previous]
+    base_count = len(splits["train"])
+    used_ids = collections.defaultdict(set)
+    for rows in splits.values():
+        for r in rows:
+            used_ids[r["source"]].add(Path(r["image"]).stem)
+    eval_images = sorted({r["image"] for s in ("val", "test") for r in splits[s]})
+    print(f"val/test 이미지 {len(eval_images)}장 해시 계산 중...", flush=True)
+    index = NearDuplicateIndex([hasher(rel) for rel in eval_images], a.max_distance)
+
+    w = ExtraWriter(out, used_ids, index, random.Random(SEED))
+    for name in a.sources:
+        print(f"== {name}", flush=True)
+        EXTRA_SOURCES[name](w, a)
+
+    train = splits["train"] + w.rows
+    write_jsonl(out / "train.jsonl", train)
+    write_jsonl(extra_path, w.rows)
+    stats = {f"{s}/{t}": w.count[(s, t)] for (s, t) in sorted(EXTRA_CAPS) if s in a.sources}
+    stats.update({
+        "total": len(w.rows),
+        "images": len({r["image"] for r in w.rows}),
+        "train_before": base_count,
+        "train_total": len(train),
+        "train_images": len({r["image"] for r in train}),
+        "skipped": dict(w.skipped),
+        "shards": dict(w.shards),
+    })
+    (out / "extra_stats.json").write_text(json.dumps(stats, indent=2))
+    print(json.dumps(stats, indent=2))
+    short = {k: (w.count[k], n) for k, n in EXTRA_CAPS.items() if k[0] in a.sources and w.count[k] < n}
+    if short:
+        print("목표에 못 미친 항목 (추가 수, 목표):", short)
+
+    # stats.json의 train 개수를 최종 train.jsonl 기준으로 다시 계산
+    stats_path = out / "stats.json"
+    all_stats = json.loads(stats_path.read_text())
+    all_stats = {k: v for k, v in all_stats.items() if not k.endswith("/train")}
+    for key, n in collections.Counter(f"{r['source']}/{r['type']}/train" for r in train).items():
+        all_stats[key] = n
+    all_stats["train_added_by_extra"] = len(w.rows)
+    stats_path.write_text(json.dumps(dict(sorted(all_stats.items())), indent=2))
+
+
 # ============================================================================= main
 def main():
     ap = argparse.ArgumentParser(description="VQA train/val/test 데이터 다운로드·정리")
     ap.add_argument("--out", default="data/vqa")
     ap.add_argument("--steps", nargs="+", choices=STEPS, default=list(STEPS),
-                    help="실행할 단계 (항상 train → test → dedup 순서로 실행)")
-    ap.add_argument("--overwrite", action="store_true", help="이미 있는 train/val/test.jsonl을 덮어쓴다")
+                    help="실행할 단계 (항상 train → test → dedup → extra 순서로 실행)")
+    ap.add_argument("--overwrite", action="store_true", help="이미 있는 결과 jsonl을 덮어쓴다")
     ap.add_argument("--sources", nargs="+", choices=list(TRAIN_SOURCES), default=list(TRAIN_SOURCES))
     ap.add_argument("--cap", type=int, default=4000, help="train: 출처×유형별 최대 문항 수")
     ap.add_argument("--val-cap", type=int, default=400, help="val: 출처×유형별 최대 문항 수")
@@ -536,14 +750,19 @@ def main():
     # 오래 걸리는 다운로드 전에, 기존 결과를 실수로 덮어쓰지 않는지 먼저 확인한다.
     if not a.overwrite:
         targets = (["train.jsonl", "val.jsonl"] if "train" in a.steps else []) + \
-                  (["test.jsonl"] if "test" in a.steps else [])
+                  (["test.jsonl"] if "test" in a.steps else []) + \
+                  (["train_extra.jsonl"] if "extra" in a.steps else [])
         existing = [str(out / f) for f in targets if (out / f).exists()]
         if existing:
             sys.exit(f"이미 있는 파일: {', '.join(existing)}\n"
                      f"새로 만들려면 빈 폴더를 --out으로 주거나 --overwrite를 붙이세요.")
-    for f in (["train.jsonl", "val.jsonl"] if "train" not in a.steps else []):
+    for f in (["train.jsonl", "val.jsonl"] if "train" not in a.steps else []) + \
+             (["test.jsonl"] if "extra" in a.steps and "test" not in a.steps else []):
         if not (out / f).exists():
-            sys.exit(f"{out / f}가 없습니다. train 단계를 먼저 실행하세요.")
+            sys.exit(f"{out / f}가 없습니다. 앞 단계를 먼저 실행하세요.")
+    # test는 1단계 train/val 기준으로 고른다. 4단계로 늘어난 train.jsonl로 다시 고르면 결과가 달라진다.
+    if "test" in a.steps and "train" not in a.steps and (out / "train_extra.jsonl").exists():
+        sys.exit("train.jsonl에 4단계 추가분이 들어 있어 test만 다시 만들 수 없습니다. train 단계부터 다시 실행하세요.")
 
     hasher = ImageHasher(out)
     if "train" in a.steps:
@@ -552,6 +771,8 @@ def main():
         build_test(out, a, hasher)
     if "dedup" in a.steps:
         dedup_val(out, a, hasher)
+    if "extra" in a.steps:
+        build_extra(out, a, hasher)
     print("\n완료:", out)
 
 
