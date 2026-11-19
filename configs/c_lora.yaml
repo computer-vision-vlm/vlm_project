@@ -21,19 +21,19 @@ data:
   batch_size: 2          # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4
   num_workers: 4         # Pod vCPU 수 이하 (vCPU 4개면 3)
 optimizer:
-  lr: 0.0001             # batch 2 기준. batch 4면 0.0002
+  lr: 0.00005            # C·D: 이전 C의 과적합을 보고 B의 절반으로
   weight_decay: 0.0
 scheduler:
   warmup_ratio: 0.05
 training:
-  epochs: 2              # LoRA는 Projector보다 과적합이 빠름. D와 같은 값으로 맞출 것
+  epochs: 1              # C·D 동일
   max_grad_norm: 1.0
   patience: 1
   min_delta: 0.001
 projector_path: outputs/b_alignment/projector.pt
 lora:
   task_type: CAUSAL_LM
-  r: 8                   # q_proj+v_proj, r=8 → 학습 파라미터 1,605,632개
+  r: 8                   # q_proj+v_proj, r=8 → 학습 파라미터 2,949,120개
   lora_alpha: 16
   lora_dropout: 0.05
   target_modules:
