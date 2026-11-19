@@ -1,5 +1,13 @@
 # computer_vision_vlm
 
+텍스트 전용 LLM(Qwen3-4B)과 동결된 비전 인코더(SigLIP2)를, 직접 설계한 2층 MLP Projector로 연결해 VQA(이미지 질의응답)를 수행하는 VLM 프로젝트다. 비전 인코더와 LLM 원본은 동결하고, Projector와 LoRA만 학습한다.
+
+```
+이미지 ──▶ SigLIP2 (동결) ──▶ Projector (학습) ──┐
+                                                 ├──▶ 임베딩 병합 ──▶ Qwen3-4B (동결 / LoRA) ──▶ 답변
+질문 ────▶ 채팅 템플릿 ──▶ 토큰화 ──▶ 임베딩 ───┘
+```
+
 ### 전체 동작 과정
 
 ```mermaid
@@ -24,142 +32,213 @@ flowchart TD
     IDS --> DECODE["모델 밖에서 batch_decode → 문자열"]
 ```
 
-전체 흐름을 간단히 쓰면 다음과 같습니다.
+전체 흐름을 간단히 쓰면 다음과 같다.
 
 ```text
 원본 데이터 → Dataset + Preprocessor → Collator → 배치 → VLM → 답변 디코딩
 ```
 
-텍스트 전용 LLM(Qwen3)과 동결된 비전 인코더(SigLIP2)를 직접 설계한 Projector로 연결해 VQA를 수행하는 VLM 프로젝트.
-비전 인코더와 LLM은 동결하고, Projector(와 이후 LoRA)만 학습한다.
-
-```
-이미지 ──▶ SigLIP2 (동결) ──▶ Projector (학습) ──┐
-                                                 ├──▶ 임베딩 병합 ──▶ Qwen3 (동결 / LoRA) ──▶ 답변
-질문 ────▶ 채팅 템플릿 ──▶ 토큰화 ──▶ 임베딩 ───┘
-```
-
-## 현재 상태
-
-| 항목 | 상태 |
+| 구성 | 내용 |
 |---|---|
-| 모델 모듈 (인코더, Projector, LLM, VLM) | 완료, 실행 검증 |
-| 데이터 수집 (`scripts/download_data.py`) | 완료: 학습 32,726 / 검증 3,372 / 테스트 1,800 |
-| 전처리·Dataset·Collator | 완료, 실행 검증 |
-| 배치 학습 forward / 배치 생성 | 완료, 실행 검증 |
-| 학습 스크립트 (`scripts/train.py`) | 예정 (루프는 8절 참고) |
-| 평가 스크립트, 지표 (Accuracy / MAE / EM / CER) | 예정 |
-| LoRA (실험 C, D) | 예정 |
+| 비전 인코더 | `google/siglip2-so400m-patch16-512` (동결, 512px, 이미지 토큰 1,024개 × 1152차원) |
+| LLM | `Qwen/Qwen3-4B` (동결, hidden 2560, thinking 끔) |
+| Projector | 2층 MLP 1152 → 2560 → 2560 (GELU), 9,507,840개, 직접 구현 |
+| LoRA | q_proj, v_proj / r 8 / alpha 16, 2,949,120개 (실험 C, D) |
+| 데이터 | GQA, VQAv2, TallyQA, TextVQA, CLEVR에서 고른 4개 유형(수량, 속성, 공간, 문자). train 54,726 / val 3,372 / test 1,800문항 |
+| 평가 | 유형별 Accuracy, 수량 MAE, 문자 EM·CER. 대표 지표는 유형별 정확도 평균(Macro) |
+
+과제 규칙에 따라 사전학습된 VLM, 사전학습된 Projector·멀티모달 LoRA 가중치, 외부 VLM API는 사용하지 않는다.
+
+## 결과 요약
+
+검증셋(`val.jsonl`, 3,372문항) 기준이다. 정규화(유니코드·대소문자·공백) 후 정답과 완전히 같아야 정답으로 친다. 채점 기준은 [5절](#5-평가-방법)에 있다.
+
+| 실험 | 수량 | 속성 | 공간 | 문자 (EM) | **Macro** | Micro |
+|---|---|---|---|---|---|---|
+| A: 랜덤 Projector | 15.92% | 14.90% | 7.50% | 2.01% | **10.08%** | 11.95% |
+| B: Projector 학습 | 61.60% | 69.46% | 61.75% | 41.60% | **58.60%** | 61.77% |
+| C: B 고정 + LoRA | 학습 중 | | | | | |
+| D: Projector + LoRA | 예정 | | | | | |
+
+- B의 수량 MAE는 1.01, 문자 CER은 0.557이다. 수량 오답 422개 중 276개는 1 차이다.
+- B는 3 epoch 중 검증 loss가 가장 낮은 epoch 2 가중치를 썼다. epoch 3에서는 train loss가 내려가고 val loss가 올라갔다(과적합).
+
+  | epoch | train loss | val loss |
+  |---|---|---|
+  | 1 | 1.4673 | 1.0535 |
+  | 2 | 0.9397 | **0.7017** |
+  | 3 | 0.5500 | 0.7271 |
+
+- 학습 환경은 NVIDIA A40 48GB 1장이다. B는 epoch당 약 8.9시간(검증 포함), 최대 GPU 메모리 24.6GB, 검증 생성 평가 약 11분이 걸렸다.
 
 ## 목차
 
-1. [프로젝트 구조](#1-프로젝트-구조)
-2. [환경 설정](#2-환경-설정)
-3. [데이터 준비](#3-데이터-준비)
-4. [전처리: VQAPreprocessor](#4-전처리-vqapreprocessor)
-5. [Dataset과 Collator](#5-dataset과-collator)
-6. [모델 구성](#6-모델-구성)
-7. [VLM 실행 과정](#7-vlm-실행-과정)
-8. [학습 루프](#8-학습-루프)
-9. [검증 방법](#9-검증-방법)
-10. [비전 인코더 교체](#10-비전-인코더-교체)
-11. [실험 계획](#11-실험-계획)
+1. [빠른 시작](#1-빠른-시작)
+2. [실험 구성](#2-실험-구성)
+3. [프로젝트 구조](#3-프로젝트-구조)
+4. [데이터](#4-데이터)
+5. [평가 방법](#5-평가-방법)
+6. [전처리: VQAPreprocessor](#6-전처리-vqapreprocessor)
+7. [Dataset과 Collator](#7-dataset과-collator)
+8. [모델 구성](#8-모델-구성)
+9. [VLM 실행 과정](#9-vlm-실행-과정)
+10. [학습 루프: Trainer](#10-학습-루프-trainer)
+11. [검증 방법](#11-검증-방법)
+12. [비전 인코더 교체](#12-비전-인코더-교체)
+13. [남은 작업](#13-남은-작업)
 
 ---
 
-## 1. 프로젝트 구조
+## 1. 빠른 시작
 
-```
-computer_vision_vlm/
-├── configs/
-│   └── a_baseline.yaml        # 모델 이름, dtype, 시스템 프롬프트
-├── data/
-│   └── vqa/                   # git 제외 (스크립트로 재생성)
-│       ├── train.jsonl        # 학습 32,726건
-│       ├── val.jsonl          # 검증 3,372건
-│       ├── test.jsonl         # 테스트 1,800건 (train/val과 겹치지 않는 별도 세트)
-│       ├── stats.json         # train/val 출처·유형별 개수
-│       ├── test_stats.json    # test 출처·유형별 개수, 제외 사유
-│       └── images/<source>/   # 이미지 15,805장, 2.1GB
-├── scripts/
-│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성 (한 번에)
-├── src/
-│   ├── data/
-│   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 포함)
-│   │   ├── dataset.py         # VQADataset: JSONL 한 줄 → 샘플
-│   │   └── collator.py        # VQACollator: 샘플 목록 → 배치
-│   ├── models/
-│   │   ├── vision_encoder.py  # SigLIP2 (동결)
-│   │   ├── projector.py       # 2층 MLP (학습)
-│   │   ├── language_model.py  # Qwen3 (동결)
-│   │   └── vlm.py             # 세 모듈 결합, 임베딩 병합
-│   └── utils.py               # get_device
-└── notebooks/
-    ├── 00_preprocess.ipynb        # 전처리 단계별 확인 (프롬프트, 자리 확장, 정답 토큰)
-    ├── 01_vision_encoder.ipynb    # 인코더 출력 shape, 동결 확인
-    ├── 02_language_model.ipynb    # 텍스트 전용 생성 (구버전 API 사용, 갱신 필요)
-    └── 03_vlm.ipynb               # 전처리 → DataLoader → VLM 생성 확인
-```
+### 1-1. 설치
 
-## 2. 환경 설정
+Python 3.11과 [uv](https://docs.astral.sh/uv/)를 사용한다.
 
 ```bash
 git clone https://github.com/computer-vision-vlm/vlm_project.git
 ```
 
 ```bash
-uv sync
+cd vlm_project && uv sync
 ```
 
-의존성은 torch, transformers, pillow, pyyaml, ipykernel이다. 모델 가중치는 Hugging Face 캐시(`~/.cache/huggingface/hub`)에서 읽는다. 처음 한 번은 터미널에서 받아 두는 편이 빠르다.
+모델 가중치는 처음 실행할 때 Hugging Face 캐시(`~/.cache/huggingface/hub`)로 받는다. 용량이 커서(합계 약 10GB) 미리 받아 두는 편이 편하다.
 
 ```bash
-hf download google/siglip2-so400m-patch14-384
+uv run hf download google/siglip2-so400m-patch16-512
 ```
 
 ```bash
-hf download Qwen/Qwen3-1.7B
+uv run hf download Qwen/Qwen3-4B
 ```
 
-`data/vqa/`는 용량 때문에 git에 올리지 않는다. 클론한 뒤 3절의 스크립트로 직접 생성한다.
+### 1-2. 데이터 생성
 
-`configs/a_baseline.yaml`:
-
-```yaml
-vision_encoder:
-  name: google/siglip2-so400m-patch14-384
-  dtype: bfloat16          # Mac(MPS)에서 문제가 있으면 float32
-
-language_model:
-  name: Qwen/Qwen3-1.7B
-  dtype: bfloat16
-  max_new_tokens: 16
-  system_prompt: |-
-    Answer the question as briefly and accurately as possible.
-
-    Rules:
-    - Return only the answer, without explanations or repeating the question.
-    - Prefer a single word or a short phrase.
-    - Use digits for numerical answers.
-    - Answer in the same language as the question.
-    - Preserve the original spelling when quoting text.
-```
-
-## 3. 데이터 준비
-
-`scripts/download_data.py` 하나가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 5GB) 네 유형으로 정리하고 train / val / test를 모두 만든다. 명령 한 줄이면 된다.
+데이터(`data/vqa/`, 약 5GB)는 git에 없다. 스크립트 한 줄로 만들며, 기본 인자로 빈 폴더에 실행하면 모두 같은 데이터가 나온다. 자세한 내용은 [4절](#4-데이터)에 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-스크립트는 세 단계를 이 순서로 실행한다.
+### 1-3. 실험 실행
+
+학습과 평가는 노트북으로 한다. 각 노트북을 개별 커널에서 위에서 아래로 실행한다. C와 D는 B가 저장한 `outputs/b_alignment/projector.pt`에서 시작하므로 **B를 먼저** 실행해야 한다.
+
+| 순서 | 노트북 | 하는 일 |
+|---|---|---|
+| 1 | `notebooks/03_a_baseline.ipynb` | 랜덤 Projector로 검증 평가 (학습 없음) |
+| 2 | `notebooks/03_b_alignment.ipynb` | Projector 학습 → 저장 → 검증 평가 → Hub 업로드 |
+| 3 | `notebooks/03_c_lora.ipynb` | B Projector 고정, LoRA 학습 → 저장 → 평가 → 업로드 |
+| 3 | `notebooks/03_d_joint.ipynb` | B Projector에서 시작해 Projector와 LoRA 함께 학습 → 저장 → 평가 → 업로드 |
+
+Qwen3-4B 학습은 A40(48GB)에서 batch 2로 했다(최대 할당 메모리 24.6GB). 로컬(Apple Silicon 등)에서는 전체 학습이 어렵다. 설정의 모델 이름을 `Qwen/Qwen3-0.6B`, dtype을 `float32`로 바꾸고 샘플 몇 개로 동작만 확인한다.
+
+### 1-4. GPU 서버에서 백그라운드로 실행
+
+SSH 연결이 끊겨도 계속 돌도록 `tmux` 안에서 [papermill](https://papermill.readthedocs.io/)로 실행한다. papermill은 노트북의 모든 셀을 순서대로 실행하고, 출력이 담긴 사본을 `runs/`에 저장한다. 원본 노트북은 바뀌지 않는다.
+
+```bash
+uv run python -m ipykernel install --user --name vlm
+```
+
+```bash
+mkdir -p runs logs && for nb in 03_a_baseline 03_b_alignment 03_c_lora 03_d_joint; do uv run --with papermill papermill notebooks/$nb.ipynb runs/$nb.ipynb -k vlm --log-output > logs/$nb.log 2>&1 || break; done
+```
+
+- 진행 상황은 `tail -c 400 logs/03_b_alignment.log`로 본다. 진행 표시줄이 한 줄을 덮어쓰므로 `tail -n`보다 이 방식이 읽기 편하다.
+- epoch 결과와 정확도만 보려면 `grep -a "Epoch [0-9] |\|복원\|정확도" logs/03_b_alignment.log`를 쓴다.
+- RunPod에서는 루프 끝에 `; runpodctl stop pod $RUNPOD_POD_ID`를 붙이면 모든 실험이 끝난 뒤 Pod가 멈춰 과금이 멈춘다.
+
+### 1-5. 결과 파일과 Hub 업로드
+
+각 노트북은 `outputs/<실험>/`에 다음 파일을 저장한다. `outputs/`는 git에 올리지 않는다.
+
+| 파일 | 내용 | 실험 |
+|---|---|---|
+| `projector.pt` | Projector 가중치와 설정 (`projector_state_dict`, `config`) | B, C, D |
+| `adapter_config.json`, `adapter_model.safetensors` | PEFT LoRA adapter | C, D |
+| `config.yaml` | 실험에 쓴 설정 전체 | B, C, D |
+| `run_info.json` | 파라미터 수, 데이터 수, loss 기록, 학습 시간, GPU 환경 (보고서용) | B, C, D |
+| `val_predictions.jsonl` | 검증 문항별 원본 출력, 최종 답변, 정답 여부 | A~D |
+| `val_metrics.json` | 유형별 지표와 평가 조건(데이터 sha256, 생성 설정, 환경) | A~D |
+
+LLM과 비전 인코더 원본 가중치는 저장하지 않는다. 마지막 업로드 셀은 위 파일을 비공개 Hub 저장소(`<사용자명>/<설정의 hub_repo>`)에 올린다. 먼저 터미널에서 `hf auth login`으로 로그인하고, 토큰은 코드나 파일에 넣지 않는다.
+
+## 2. 실험 구성
+
+| 실험 | Projector | LoRA | lr / epoch | 학습 파라미터 | 설정 | 출력 폴더 / Hub 저장소 |
+|---|---|---|---|---|---|---|
+| A | 랜덤 초기화 (seed 0), 학습 안 함 | 없음 | - | 0 | `configs/a_baseline.yaml` | `outputs/a_baseline` / 업로드 안 함 |
+| B | 학습 | 없음 | 1e-4 / 3 (best 복원) | 9,507,840 | `configs/b_alignment.yaml` | `outputs/b_alignment` / `vlm-b-alignment` |
+| C | B 가중치 로드 후 고정 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 2,949,120 | `configs/c_lora.yaml` | `outputs/c_lora` / `vlm-c-lora` |
+| D | B 가중치에서 시작해 함께 학습 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_joint.yaml` | `outputs/d_joint` / `vlm-d-joint` |
+
+- **비교 설계:** A→B는 Projector 정렬의 효과, B→C는 LoRA의 효과를 본다. C와 D는 lr, epoch, LoRA 설정, 데이터가 같고 Projector 학습 여부만 다르므로, C→D는 Projector 추가 학습의 효과다.
+- **C·D의 lr과 epoch:** B가 epoch 3에서 과적합됐다(train loss는 내려가고 val loss는 올라감). LoRA는 Projector보다 학습 데이터를 더 빨리 외울 수 있으므로, C·D는 B의 절반 lr로 1 epoch만 학습한다.
+- **모든 실험 공통:** batch 2, AdamW(weight decay 0), warmup 5% + cosine 스케줄, gradient clipping 1.0, seed 0. early stopping은 patience 1, min_delta 0.001이다. 생성은 greedy(`do_sample=False`, `num_beams=1`), `max_new_tokens` 32, 왼쪽 패딩, thinking 끔이다.
+- **설정 파일 규칙:** `vision_encoder`와 `language_model` 절은 A~D 모두 같아야 한다. C·D 노트북은 B의 `projector.pt`에 저장된 설정과 비교해 다르면 멈춘다.
+- **학습 데이터 경로**는 설정의 `data.train_path`, `data.val_path`에서 읽는다.
+
+## 3. 프로젝트 구조
+
+```
+vlm_project/
+├── configs/
+│   ├── a_baseline.yaml        # 실험 A: 모델 이름, dtype, 시스템 프롬프트, 생성 길이
+│   ├── b_alignment.yaml       # 실험 B: + 데이터 경로, optimizer, scheduler, early stopping, Hub 저장소
+│   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
+│   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+├── scripts/
+│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성
+├── src/
+│   ├── data/
+│   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
+│   │   ├── dataset.py         # VQADataset: JSONL 한 줄 → 샘플
+│   │   ├── collator.py        # VQACollator: 샘플 목록 → 배치 (패딩 방향 지정)
+│   │   └── postprocess.py     # 생성 결과에서 </think> 뒤 최종 답변만 분리
+│   ├── models/
+│   │   ├── vision_encoder.py  # SigLIP2 비전 타워 (동결)
+│   │   ├── projector.py       # 2층 MLP (학습)
+│   │   ├── language_model.py  # Qwen3 (동결, LoRA는 노트북에서 부착)
+│   │   └── vlm.py             # 세 모듈 결합, 이미지 자리에 임베딩 병합
+│   ├── engine/
+│   │   ├── trainer.py         # 학습 루프: 토큰 가중 loss, early stopping, best epoch 복원
+│   │   └── predictor.py       # 배치 생성과 채점
+│   ├── metrics.py             # 정규화, 유형별 지표 (Accuracy, MAE, EM, CER)
+│   ├── run_info.py            # 보고서용 실험 기록, 검증 결과 저장
+│   └── utils.py               # get_device (cuda → mps → cpu)
+├── notebooks/
+│   ├── 00_preprocess.ipynb        # 전처리 단계별 확인 (프롬프트, 자리 확장, 정답 토큰)
+│   ├── 01_vision_encoder.ipynb    # 인코더 출력 모양, 동결 확인
+│   ├── 02_language_model.ipynb    # 텍스트 전용 생성 (초기 버전, 참고용)
+│   ├── 03_vlm.ipynb               # 전처리 → DataLoader → VLM 생성 확인
+│   ├── 03_a_baseline.ipynb        # 실험 A
+│   ├── 03_b_alignment.ipynb       # 실험 B
+│   ├── 03_c_lora.ipynb            # 실험 C
+│   └── 03_d_joint.ipynb           # 실험 D
+├── data/vqa/                      # (git 제외) 1-2의 스크립트로 생성
+└── outputs/                       # (git 제외) 노트북이 저장하는 실험 결과
+```
+
+`main.py`는 IDE가 만든 기본 파일로, 프로젝트에서 쓰지 않는다.
+
+## 4. 데이터
+
+`scripts/download_data.py` 하나가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 10GB) 네 유형으로 정리하고 train / val / test를 모두 만든다. 명령 한 줄이면 된다.
+
+```bash
+uv run --with pyarrow python scripts/download_data.py
+```
+
+스크립트는 네 단계를 이 순서로 실행한다.
 
 | 단계 | 하는 일 | 결과 |
 |---|---|---|
 | 1. `train` | 출처별 shard에서 train / val 문항을 고른다 | `train.jsonl`, `val.jsonl`, `stats.json` |
 | 2. `test` | 1단계가 쓰지 않은 shard(이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다. train/val과 같은 이미지 id이거나 내용 해시(dHash, 해밍 거리 4 이하)가 거의 같은 사진은 뺀다 | `test.jsonl`, `test_stats.json` |
 | 3. `dedup` | val 중 train과 같은 사진을 쓰는 문항을 뺀다 (출처가 달라도 같은 원본 사진, 예: TallyQA와 GQA가 같은 Visual Genome 사진을 쓰는 경우) | `val.jsonl`, `stats.json` 갱신 |
+| 4. `extra` | 1~3단계가 쓰지 않은 shard의 **새 이미지**에서 train 문항을 추가한다. train/val/test와 같은 이미지 id이거나 val/test와 내용 해시가 거의 같은 사진은 뺀다. val·test는 바꾸지 않는다 | `train.jsonl`, `stats.json` 갱신, `train_extra.jsonl`, `extra_stats.json` |
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
@@ -169,15 +248,27 @@ uv run --with pyarrow python scripts/download_data.py
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
 | CLEVR | count, attribute, spatial | `question_type`으로 분류 | val shard 0~1, 이미지 해시 9:1 | val shard 2 |
 
-| 유형 | train | val | test |
-|---|---|---|---|
-| count (수량) | 11,031 | 1,099 | 600 |
-| attribute (속성) | 9,914 | 1,074 | 600 |
-| spatial (공간) | 7,781 | 800 | 400 |
-| ocr (문자) | 4,000 | 399 | 200 |
-| 합계 | 32,726 | 3,372 | 1,800 |
+4단계에서 추가하는 문항 (출처×유형별 목표 수를 채울 때까지 shard를 앞에서부터 읽는다):
 
-- 이미지 수는 train 12,704장, val 1,283장, test 1,800장이다.
+| 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
+|---|---|---|---|---|
+| GQA | 속성 3,000 / 공간 4,000 | train_balanced 이미지 0~1 | 유형별 1 | 공간 정확도가 가장 낮음 |
+| VQAv2 | 속성 3,000 / 수량 2,000 | validation 12~25 | 유형별 1 | 실사진 속성 정확도가 가장 낮음 |
+| TextVQA | 문자 6,000 | train 4~7 | 2 | 문자 EM이 가장 낮음 |
+| TallyQA | 수량 2,000 | test 3~4 | 1 | 실사진 수량 보강 |
+| CLEVR | 수량 1,000 / 공간 1,000 | val 3~4 | 유형별 1 | 기존 CLEVR은 이미지당 문항이 6.1개로 몰려 있음 |
+
+| 유형 | train (1~3단계) | + 4단계 | train (최종) | val | test |
+|---|---|---|---|---|---|
+| count (수량) | 11,031 | 5,000 | 16,031 | 1,099 | 600 |
+| attribute (속성) | 9,914 | 6,000 | 15,914 | 1,074 | 600 |
+| spatial (공간) | 7,781 | 5,000 | 12,781 | 800 | 400 |
+| ocr (문자) | 4,000 | 6,000 | 10,000 | 399 | 200 |
+| 합계 | 32,726 | 22,000 | 54,726 | 3,372 | 1,800 |
+
+- 이미지 수는 train 28,379장(1~3단계 12,704장 + 4단계 15,675장), val 1,283장, test 1,800장이다. 4단계는 문항보다 서로 다른 이미지를 늘리는 것이 목적이라 이미지당 문항 수를 1~2개로 제한했다.
+- 4단계에서 val/test와 내용 해시로 같은 사진이라 뺀 이미지가 60장이다. 추가분과 val·test 사이에 같은 이미지 id나 바이트가 같은 파일은 없다.
+- test는 1~3단계 train/val 기준으로 고르므로, 4단계 이후에 test만 다시 만들 수는 없다(스크립트가 막는다). train 단계부터 다시 실행해야 한다.
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
@@ -186,11 +277,11 @@ uv run --with pyarrow python scripts/download_data.py
 | 옵션 | 설명 |
 |---|---|
 | `--out data/vqa` | 저장 폴더 |
-| `--steps train test dedup` | 일부 단계만 실행 (예: `--steps dedup`). 순서는 항상 train → test → dedup |
-| `--overwrite` | 기본은 이미 있는 `train/val/test.jsonl`을 덮어쓰지 않고 멈춘다. 다시 만들려면 이 옵션이나 빈 `--out` 폴더를 쓴다 |
+| `--steps train test dedup extra` | 일부 단계만 실행 (예: `--steps extra --overwrite`). 순서는 항상 train → test → dedup → extra |
+| `--overwrite` | 기본은 이미 있는 `train/val/test.jsonl`, `train_extra.jsonl`을 덮어쓰지 않고 멈춘다. 다시 만들려면 이 옵션이나 빈 `--out` 폴더를 쓴다. `--steps extra --overwrite`는 이전 추가분을 빼고 다시 고른다 |
 | `--cap`, `--val-cap`, `--test-cap` | 출처×유형별 최대 문항 수 (기본 4000 / 400 / 200) |
 | `--sources` | 일부 출처만 (기본: gqa vqav2 tallyqa textvqa clevr) |
-| `--*-shards` | 출처별로 train/val에 쓸 shard 수. test는 그 다음 shard를 쓴다 |
+| `--*-shards` | 출처별로 train/val에 쓸 shard 수. test는 그 다음 shard를, 4단계는 test 다음 shard를 쓴다 |
 
 재현성: 시드(0)와 이미지 id 해시 분할을 쓰므로 **기본 인자로 빈 폴더에 실행하면 지금과 같은 데이터가 만들어진다.** 단, 다음 경우에는 달라질 수 있다.
 
@@ -211,7 +302,50 @@ JSONL 한 줄의 형식:
 - test는 `"split": "test"`, id가 `<source>_test_<qid>` 형식이다.
 - 이미지는 모두 `.jpg`로 저장한다. JPEG 원본은 바이트 그대로 두고, PNG 원본(CLEVR)만 JPEG(quality 92)로 바꾼다. Dataset이 열 때 RGB로 바꾸고 processor가 리사이즈·정규화하므로 모델 입력에는 차이가 없다. PNG로 통일해도 화질 이득은 없고 용량만 3~5배 늘어난다.
 
-## 4. 전처리: VQAPreprocessor
+## 5. 평가 방법
+
+`src/engine/predictor.py`, `src/metrics.py`, `src/data/postprocess.py`. 학습 노트북은 학습이 끝난 모델(메모리에 있는 모델)로 검증셋 전체에 답을 생성하고 채점한다.
+
+```python
+predictor = Predictor(model=vlm, tokenizer=tokenizer, device=device, max_new_tokens=32)
+val_result = predictor.evaluate(generation_loader, references=generation_dataset.data)
+val_result["metrics"]       # 유형별 지표, Macro, Micro
+val_result["predictions"]   # 문항별 원본 출력, 최종 답변, 정답 여부
+```
+
+### 5-1. 생성
+
+- greedy 생성(`do_sample=False`, `num_beams=1`), `max_new_tokens` 32다.
+- 생성용 데이터는 `include_answer=False`로 전처리하고 왼쪽 패딩으로 묶는다.
+- `Predictor`는 잘못된 설정이면 멈춘다: 배치에 `labels`가 있음(정답이 입력에 섞임), 왼쪽 패딩이 아님, DataLoader가 `shuffle=True`이거나 `drop_last=True`임, 데이터와 정답 개수가 다름.
+- 평가 DataLoader는 순서가 고정돼 있어, 예측을 `dataset.data`(원본 JSONL 행)와 같은 순서로 비교한다.
+
+### 5-2. 후처리와 정규화
+
+1. **최종 답변 분리:** 마지막 `</think>` 뒤만 답으로 쓴다. 닫히지 않은 `<think>`가 남아 있으면 빈 답으로 처리한다. 원본 출력은 `raw_prediction`에 그대로 보관한다.
+2. **정규화:** 유니코드 NFKC, 대소문자 통일(casefold), 공백 정리만 한다. 구두점과 관사는 지우지 않는다.
+3. **정답 기준:** JSONL의 대표 정답(`answer`) 하나와 비교한다. 10명 응답을 쓰는 공식 VQAv2 soft accuracy와는 다르다.
+
+### 5-3. 유형별 지표
+
+| 유형 | 지표 | 계산 |
+|---|---|---|
+| 수량 (count) | Accuracy, MAE | 예측과 정답을 정수로 바꿔 비교한다. "two"와 "2"는 같은 답이다. 답 전체가 정수일 때만 변환하고, 문장 속 숫자는 뽑지 않는다. MAE는 정수로 바뀐 예측만으로 계산하고, 바뀐 비율(`numeric_coverage`)을 함께 기록한다 |
+| 속성 (attribute) | Accuracy | 정규화 후 완전 일치 |
+| 공간 (spatial) | Accuracy | 정규화 후 완전 일치 |
+| 문자 (ocr) | EM, CER | EM은 정규화 후 완전 일치. CER은 모든 문항의 문자 편집 횟수 합 ÷ 정답 글자 수 합이다(문항별 비율의 평균이 아님) |
+
+- **Macro:** 네 유형 정확도의 평균이다. 유형마다 문항 수가 달라도 같은 비중으로 반영되므로 대표 지표로 쓴다.
+- **Micro:** 전체 문항 중 맞힌 비율이다.
+
+### 5-4. 저장 파일
+
+`src/run_info.py`의 `save_evaluation`이 출력 폴더에 두 파일을 저장한다.
+
+- `val_predictions.jsonl`: 원본 JSONL 행에 `raw_prediction`, `prediction`, `normalized_*`, `correct`를 붙인 것이다. 수량은 `predicted_count`, `absolute_error`, 문자는 `character_edits`, `reference_characters`가 더 있다. 실패 사례 분석에 쓴다.
+- `val_metrics.json`: `metrics`(위 지표)와 `metadata`(평가 데이터 파일명과 sha256, 문항 수, 백본 이름, 생성 설정, 소요 시간, GPU 환경)다. 어떤 데이터와 설정으로 나온 점수인지 함께 남긴다.
+
+## 6. 전처리: VQAPreprocessor
 
 `src/data/preprocess.py`. 샘플 하나(이미지, 질문, 정답)를 모델이 받을 텐서로 바꾼다. 프롬프트 규칙은 이 클래스에만 있다.
 
@@ -221,7 +355,7 @@ preprocessor = VQAPreprocessor(tokenizer, image_processor, image_token_id,
 sample = preprocessor(image, question, answer)     # __call__
 ```
 
-### 4-1. 프롬프트 구성
+### 6-1. 프롬프트 구성
 
 Qwen3 채팅 템플릿에 system 프롬프트와 user 메시지를 넣는다. user 메시지는 이미지 자리표시자 `<|image_pad|>` 한 개 + 줄바꿈 + 질문이다.
 
@@ -254,7 +388,7 @@ What color is the cup?<|im_end|>
 - 텍스트 전용 템플릿이라 `content`는 문자열이어야 한다. VLM용 형식(`[{"type": "image"}, ...]`)을 넣으면 내용이 조용히 사라진다.
 - `add_generation_prompt=True`로 assistant 턴 시작까지 만들고, `enable_thinking=False`로 빈 `<think>` 블록을 넣어 생성 시 바로 답이 나오게 한다.
 
-### 4-2. 토큰화와 이미지 자리 확장
+### 6-2. 토큰화와 이미지 자리 확장
 
 프롬프트를 토큰화한 뒤 `<|image_pad|>` 한 개를 비전 인코더의 토큰 수만큼 늘린다.
 
@@ -267,13 +401,13 @@ def _expand_image_tokens(self, input_ids):
 ```
 
 ```
-[system 66토큰][<|im_start|>user\n][<|image_pad|> × 729][\n질문<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n]
+[system 66토큰][<|im_start|>user\n][<|image_pad|> × 1024][\n질문<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n]
                                     └── 나중에 VLM이 이미지 임베딩으로 교체 ──┘
 ```
 
-"What color is the cup?" 기준으로 템플릿 적용 직후 86토큰, 확장 후 814토큰이다.
+"What color is the cup?" 기준으로 템플릿 적용 직후 86토큰, 확장 후 1,109토큰이다.
 
-### 4-3. 정답 붙이기와 label 마스킹
+### 6-3. 정답 붙이기와 label 마스킹
 
 `include_answer=True`일 때만 실행된다. 정답을 토큰화하고 eos(`<|im_end|>`, id 151645)를 붙여 프롬프트 뒤에 잇는다. `labels`는 프롬프트 구간을 전부 `-100`으로 가리고 정답+eos만 남긴다. `-100`은 HF loss 계산에서 무시되는 값이다.
 
@@ -301,20 +435,20 @@ def preprocess_text(self, question, answer=None):
 ```
 
 ```
-input_ids : [ 프롬프트 814개 ][ red ][ <|im_end|> ]      길이 816
-labels    : [ -100 × 814     ][ red ][ <|im_end|> ]      ← 이 두 토큰만 loss
+input_ids : [ 프롬프트 1,109개 ][ red ][ <|im_end|> ]      길이 1,111
+labels    : [ -100 × 1,109     ][ red ][ <|im_end|> ]      ← 이 두 토큰만 loss
 ```
 
 eos까지 label에 넣는 이유는 "답을 말한 뒤 멈추는 것"도 학습시켜야 하기 때문이다. 없으면 생성 때 `max_new_tokens`를 다 채울 때까지 이어 쓴다.
 
-### 4-4. 이미지 전처리
+### 6-4. 이미지 전처리
 
 ```python
 def preprocess_image(self, image):
-    return self.image_processor(image, return_tensors="pt").pixel_values.squeeze(0)   # [3, 384, 384]
+    return self.image_processor(image, return_tensors="pt").pixel_values.squeeze(0)   # [3, 512, 512]
 ```
 
-### 4-5. 두 가지 모드
+### 6-5. 두 가지 모드
 
 모드는 정답 유무가 아니라 생성자의 `include_answer`가 결정한다. val.jsonl에도 정답이 들어 있으므로 "정답이 있어도 붙이지 않는" 모드가 따로 필요하다.
 
@@ -323,10 +457,10 @@ def preprocess_image(self, image):
 | `input_ids` | 프롬프트 + 정답 + eos | 프롬프트만 |
 | `labels` | 프롬프트 -100, 정답+eos는 실제 id | 없음 |
 | `attention_mask` | 전부 1 | 전부 1 |
-| `pixel_values` | [3, 384, 384] | [3, 384, 384] |
+| `pixel_values` | [3, 512, 512] | [3, 512, 512] |
 | 넘어온 `answer` | 필수 | 무시 |
 
-## 5. Dataset과 Collator
+## 7. Dataset과 Collator
 
 역할 분담은 PyTorch 관례를 따른다.
 
@@ -393,14 +527,14 @@ class VQACollator:
 
 | 입력 (샘플 4개 각각) | 처리 | 출력 (배치 1개) |
 |---|---|---|
-| `input_ids` [823], [816], … | pad 토큰(`<\|endoftext\|>`, 151643)으로 채움 | `[4, 833]` |
-| `attention_mask` | 채운 자리 0 | `[4, 833]` |
-| `labels` | 채운 자리 -100 | `[4, 833]` |
-| `pixel_values` [3, 384, 384] | 크기가 같아 `stack`만 | `[4, 3, 384, 384]` |
+| `input_ids` [1118], [1111], … | pad 토큰(`<\|endoftext\|>`, 151643)으로 채움 | `[4, 1128]` |
+| `attention_mask` | 채운 자리 0 | `[4, 1128]` |
+| `labels` | 채운 자리 -100 | `[4, 1128]` |
+| `pixel_values` [3, 512, 512] | 크기가 같아 `stack`만 | `[4, 3, 512, 512]` |
 
 반환 dict의 키는 `VLM.forward` 인자명과 같아 `vlm(**batch)`로 바로 넘긴다.
 
-주의: `max_length`는 현재 길이 제한으로 동작하지 않는다. `padding=True`는 "배치 내 최장 길이" 전략이라 `tokenizer.pad`가 `max_length`를 무시한다(`max_length=100`을 줘도 `[2, 823]`이 그대로 나온다). 지금 입력은 약 830토큰이라 `None`으로 둔다.
+주의: `max_length`는 현재 길이 제한으로 동작하지 않는다. `padding=True`는 "배치 내 최장 길이" 전략이라 `tokenizer.pad`가 `max_length`를 무시한다(`max_length=100`을 줘도 `[2, 1118]`이 그대로 나온다). 지금 입력은 약 1,130토큰이라 `None`으로 둔다.
 
 ### 패딩 방향
 
@@ -436,7 +570,7 @@ gen_loader = DataLoader(VQADataset("data/vqa/val.jsonl", VQAPreprocessor(**commo
 
 `num_workers > 0`은 macOS/Windows(spawn)에서 `if __name__ == "__main__":` 가드가 필요하다. 노트북에서는 `num_workers=0`으로 둔다.
 
-## 6. 모델 구성
+## 8. 모델 구성
 
 ### VisionEncoder (`src/models/vision_encoder.py`)
 
@@ -448,7 +582,7 @@ self.processor = AutoImageProcessor.from_pretrained(config.name)
 self.model.requires_grad_(False)
 self.train(mode=False)
 self.hidden_size = self.model.config.hidden_size                                        # 1152
-self.num_tokens = (self.model.config.image_size // self.model.config.patch_size) ** 2   # (384 // 14)^2 = 729
+self.num_tokens = (self.model.config.image_size // self.model.config.patch_size) ** 2   # (512 // 16)^2 = 1024
 
 def train(self, mode=True):          # 상위 모듈이 .train()을 불러도 인코더는 eval 유지
     super().train(mode)
@@ -456,7 +590,7 @@ def train(self, mode=True):          # 상위 모듈이 .train()을 불러도 �
     return self
 
 @torch.no_grad()
-def forward(self, pixel_values):     # [B, 3, 384, 384] → [B, 729, 1152]
+def forward(self, pixel_values):     # [B, 3, 512, 512] → [B, 1024, 1152]
     pixel_values = pixel_values.to(device=self.model.device, dtype=self.model.dtype)
     outputs = self.model(pixel_values=pixel_values, output_hidden_states=True, return_dict=True)
     return outputs.hidden_states[-2]
@@ -464,21 +598,21 @@ def forward(self, pixel_values):     # [B, 3, 384, 384] → [B, 729, 1152]
 
 ### Projector (`src/models/projector.py`)
 
-유일하게 학습되는 모듈. LLaVA-1.5 방식 2층 MLP로, 비전 특징(1152)을 LLM 임베딩 차원(2048)으로 사상한다. 항상 fp32로 둔다.
+직접 설계해 학습하는 모듈(B, D에서 학습, C에서는 B 가중치로 고정). LLaVA-1.5 방식 2층 MLP로, 비전 특징(1152)을 LLM 임베딩 차원(Qwen3-4B 기준 2560)으로 사상한다. 항상 fp32로 둔다.
 
 ```python
 self.projection = nn.Sequential(nn.Linear(input_dim, output_dim), nn.GELU(), nn.Linear(output_dim, output_dim))
-# 1152 → 2048 → 2048, 파라미터 6,557,696개
+# 1152 → 2560 → 2560, 파라미터 9,507,840개
 ```
 
 ### LanguageModel (`src/models/language_model.py`)
 
-Qwen3를 로드하고 동결한다. 임베딩 조회, forward, greedy generate만 감싼다. 프롬프트 구성은 `VQAPreprocessor`로 옮겼으므로 여기에는 없다.
+Qwen3를 로드하고 동결한다. 임베딩 조회, forward, greedy generate만 감싼다. C, D에서는 노트북이 `get_peft_model`로 `self.model`에 LoRA를 붙인다. 프롬프트 구성은 `VQAPreprocessor`로 옮겼으므로 여기에는 없다.
 
 ```python
 IMAGE_PLACEHOLDER = "<|image_pad|>"
 
-def embed(self, input_ids):                       # [B, L] → [B, L, 2048]
+def embed(self, input_ids):                       # [B, L] → [B, L, 2560]
     return self.model.get_input_embeddings()(input_ids)
 
 def forward(self, inputs_embeds, attention_mask, labels=None):
@@ -503,17 +637,17 @@ def _build_embeddings(self, pixel_values, input_ids):
     embedding_weight = llm.model.get_input_embeddings().weight
 
     # 1. 이미지 → SigLIP → (Projector dtype으로 변환) → Projector → (LLM dtype으로 변환)
-    image_features = self.vision_encoder(pixel_values)                          # [B, 729, 1152]
+    image_features = self.vision_encoder(pixel_values)                          # [B, 1024, 1152]
     projector_weight = next(self.projector.parameters())
     image_features = image_features.to(device=projector_weight.device, dtype=projector_weight.dtype)
     image_embeds = self.projector(image_features).to(device=embedding_weight.device,
-                                                     dtype=embedding_weight.dtype)   # [B, 729, 2048]
+                                                     dtype=embedding_weight.dtype)   # [B, 1024, 2560]
 
     if input_ids.shape[0] != image_embeds.shape[0]:
         raise ValueError("이미지와 텍스트의 배치 크기가 다릅니다.")
 
     # 2. 텍스트 임베딩과 이미지 자리 마스크
-    text_embeds = llm.embed(input_ids)                                           # [B, L, 2048]
+    text_embeds = llm.embed(input_ids)                                           # [B, L, 2560]
     image_token_mask = (input_ids == self.image_token_id)                        # [B, L] bool
 
     # 3. 자리 수 검사: 샘플마다 정확히 num_tokens개
@@ -535,7 +669,7 @@ def generate(self, pixel_values, input_ids, attention_mask, **kwargs):
         max_new_tokens=kwargs.pop("max_new_tokens", self.language_model.config.max_new_tokens), **kwargs)
 ```
 
-- `masked_scatter`는 마스크가 True인 위치를 행 우선 순서로 채우므로 샘플 i의 729개 자리에 `image_embeds[i]`가 순서대로 들어간다.
+- `masked_scatter`는 마스크가 True인 위치를 행 우선 순서로 채우므로 샘플 i의 1,024개 자리에 `image_embeds[i]`가 순서대로 들어간다.
 - 자리 수 검사는 필수다. `masked_scatter`는 자리가 모자라면 에러 없이 일부만 채운다.
 - dtype은 인코더·LLM이 bf16, Projector가 fp32여도 경계마다 변환하므로 섞여도 된다.
 
@@ -552,19 +686,22 @@ vlm = VLM(vision_encoder, projector, llm, image_token_id).to(device)
 
 `image_token_id`는 여기서 한 번만 정수로 바꾸고, VLM과 VQAPreprocessor 양쪽에 같은 값을 넘긴다.
 
-## 7. VLM 실행 과정
+## 9. VLM 실행 과정
 
-`train.jsonl`의 첫 샘플(TextVQA, 질문 "what is the name of the conference?", 정답 "drones and aerial robotics conference")이 지나가는 경로. yaml의 시스템 프롬프트와 so400m-384 기준 실측값이다.
+
+### 샘플 하나의 경로
+
+`train.jsonl`의 첫 샘플(TextVQA, 질문 "what is the name of the conference?", 정답 "drones and aerial robotics conference")이 지나가는 경로. 현재 설정(yaml의 시스템 프롬프트, so400m-patch16-512, Qwen3-4B 토크나이저)으로 잰 값이다.
 
 | 단계 | 담당 | 결과 |
 |---|---|---|
 | 1 | Dataset | PIL 이미지(1024×683, RGB), 질문, 정답 |
-| 2 | Preprocessor (이미지) | `pixel_values` [3, 384, 384] |
+| 2 | Preprocessor (이미지) | `pixel_values` [3, 512, 512] |
 | 3 | Preprocessor (텍스트) | 템플릿 적용 → 88토큰 (이미지 자리 1개) |
-| 4 | Preprocessor (텍스트) | 자리 확장 → 프롬프트 816토큰 |
-| 5 | Preprocessor (학습만) | 정답 6토큰 + eos → `input_ids` [823], `labels` 앞 816개 -100 |
-| 6 | Collator | 배치 최장 길이로 패딩 → `[4, 833]`, 이미지 `[4, 3, 384, 384]` |
-| 7 | VLM | `embed(input_ids)` → 729자리 치환 → Qwen3 forward → loss (학습) / 토큰 생성 (추론) |
+| 4 | Preprocessor (텍스트) | 자리 확장 → 프롬프트 1,111토큰 |
+| 5 | Preprocessor (학습만) | 정답 6토큰 + eos → `input_ids` [1118], `labels` 앞 1,111개 -100 |
+| 6 | Collator | 배치 최장 길이로 패딩 → `[4, 1128]`, 이미지 `[4, 3, 512, 512]` |
+| 7 | VLM | `embed(input_ids)` → 1,024자리 치환 → Qwen3 forward → loss (학습) / 토큰 생성 (추론) |
 
 1~6단계는 DataLoader 워커(CPU)에서, 7단계는 GPU에서 실행된다. 학습 가능한 가중치(Projector)는 7단계에서 처음 개입한다.
 
@@ -597,40 +734,44 @@ answer = tokenizer.decode(out_ids[0], skip_special_tokens=True).strip()
 
 나머지 경로가 같으므로 학습 때 본 프롬프트와 추론 프롬프트가 어긋날 여지가 없다.
 
-## 8. 학습 루프
+## 10. 학습 루프: Trainer
 
-저장·스케줄러 없이 루프만 보면 다음과 같다. `scripts/train.py`로 옮길 때 grad accumulation, warmup + cosine 스케줄, 검증 loss, 로그·저장을 붙인다.
+`src/engine/trainer.py`. HF `Trainer`나 `SFTTrainer` 대신 직접 작성한 루프다. B, C, D 노트북이 같은 Trainer를 쓰고, 무엇을 학습할지는 `requires_grad`로만 정한다.
 
 ```python
-params = [p for p in vlm.parameters() if p.requires_grad]   # projector만 (C/D에서 LoRA를 붙이면 자동 포함)
-optimizer = torch.optim.AdamW(params, lr=1e-3)
+trainable = [p for p in vlm.parameters() if p.requires_grad]   # B: Projector, C: LoRA, D: 둘 다
+optimizer = torch.optim.AdamW(trainable, lr=config["optimizer"]["lr"], weight_decay=0.0)
+total_steps = len(train_loader) * epochs
+scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.05), total_steps)
 
-vlm.train()
-for epoch in range(EPOCHS):
-    for batch in train_loader:
-        batch = {k: v.to(device) for k, v in batch.items()}
-        loss = vlm(**batch).loss
-        optimizer.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, 1.0)
-        optimizer.step()
+trainer = Trainer(model=vlm, optimizer=optimizer, train_loader=train_loader, val_loader=val_loader,
+                  scheduler=scheduler, device=device, max_grad_norm=1.0, patience=1, min_delta=0.001)
+history = trainer.fit(epochs=epochs)    # epoch별 train_loss, val_loss, lr
 ```
 
+| 동작 | 내용 |
+|---|---|
+| 한 step | `zero_grad` → forward → `backward` → gradient clipping → `optimizer.step` → `scheduler.step`. 배치마다 한 번 갱신한다(gradient accumulation 없음) |
+| epoch loss | train과 val 모두 배치 loss를 정답 토큰 수로 가중 평균한다. 답 길이가 다른 배치가 섞여도 문항이 아니라 토큰 기준으로 공정하게 평균된다 |
+| early stopping | `val_loss < best - min_delta`이면 개선으로 본다. `patience`번 연속 개선이 없으면 멈춘다 |
+| best 가중치 복원 | 개선될 때마다 `requires_grad=True`인 파라미터만 CPU에 복사해 둔다. 끝났을 때 마지막 epoch이 best가 아니면 그 가중치로 되돌린다. LoRA를 붙이면 자동으로 포함된다 |
+| 안전장치 | `labels`가 없거나, 정답 토큰이 0개이거나, loss·gradient가 NaN/Inf이면 예외를 낸다 |
+
+예를 들어 B는 epoch 3의 val loss(0.7271)가 epoch 2(0.7017)보다 나빠서, 학습이 끝난 뒤 epoch 2 가중치로 복원했다. 노트북은 복원된 가중치를 저장하고 평가한다.
+
 - `vlm.train()`을 불러도 `VisionEncoder.train()` 오버라이드 때문에 SigLIP은 eval로 남는다.
-- 인코더 forward는 `no_grad`라 활성값을 저장하지 않고, LLM은 `requires_grad=False`라 기울기를 저장하지 않는다. 역전파는 LLM을 통과해 projector에서 끝난다.
-- 저장할 때는 `vlm.projector.state_dict()`(와 LoRA adapter)만 저장한다. 인코더와 LLM 원본은 저장하지 않는다.
+- 인코더 forward는 `no_grad`라 활성값을 저장하지 않고, LLM 원본은 `requires_grad=False`라 기울기를 저장하지 않는다. 역전파는 LLM을 통과해 Projector(와 LoRA)에서 끝난다.
+- 저장할 때는 `vlm.projector.state_dict()`와 PEFT adapter만 저장한다. 인코더와 LLM 원본은 저장하지 않는다.
 - HF `Trainer`로도 돌릴 수 있지만(`remove_unused_columns=False`, 전체 모델 저장 방지 필요), 무엇을 동결하고 학습하는지가 코드에 드러나도록 직접 작성한 루프를 쓴다. `SFTTrainer`는 자체 전처리를 강제해 이 구조와 맞지 않는다.
 
-동작 확인 결과(Qwen3-0.6B, fp32, MPS, 학습 16샘플, 배치 4, grad accumulation 2): step 1 loss 16.33 → step 2 loss 6.50, 검증 loss 4.00.
-
-## 9. 검증 방법
+## 11. 검증 방법
 
 각 단계가 올바른지 확인할 때 쓰는 점검 항목.
 
 ```python
 # 전처리: 이미지 자리 수와 label 구간
 batch = collator([train_dataset[0], train_dataset[1]])
-(batch["input_ids"] == image_token_id).sum(dim=1)                   # tensor([729, 729])
+(batch["input_ids"] == image_token_id).sum(dim=1)                   # 샘플마다 num_image_tokens (현재 1024)
 tokenizer.decode(batch["labels"][0][batch["labels"][0] != -100])    # '정답<|im_end|>'
 
 # 동결: 학습 대상이 projector뿐인지
@@ -643,7 +784,7 @@ single = [vlm.generate(**collate_left([s])) for s in (s0, s1)]       # 디코드
 # 학습: 배치 loss == 단일 loss 평균 (정답 토큰 수가 같을 때)
 ```
 
-확인된 결과(Qwen3-0.6B, fp32, MPS):
+확인된 결과. 로컬에서 작은 모델(Qwen3-0.6B, so400m-patch14-384, fp32, MPS)로 확인했으므로 모양과 이미지 자리 수가 현재 설정과 다르다:
 
 | 검사 | 결과 |
 |---|---|
@@ -659,7 +800,7 @@ single = [vlm.generate(**collate_left([s])) for s in (s0, s1)]       # 디코드
 
 학습 전 Projector는 랜덤 초기화라 생성 결과가 의미 없는 문자열이거나 빈 문자열인 것이 정상이다.
 
-## 10. 비전 인코더 교체
+## 12. 비전 인코더 교체
 
 SigLIP 계열 안에서는 yaml의 `vision_encoder.name`만 바꾸면 된다. 크기 관련 값이 전부 인코더 config에서 파생되기 때문이다.
 
@@ -669,11 +810,11 @@ hidden_size = config.hidden_size               → Projector(input_dim)
 processor   = AutoImageProcessor(name)         → 입력 해상도 자동 리사이즈
 ```
 
-| | so400m-patch14-384 (기본) | base-patch16-224 (교체 검증) |
-|---|---|---|
-| `pixel_values` | [B, 3, 384, 384] | [B, 3, 224, 224] |
-| 인코더 출력 | [B, 729, 1152] | [B, 196, 768] |
-| Projector 입력 차원 | 1152 | 768 |
+| | so400m-patch16-512 (현재) | so400m-patch14-384 (로컬 확인용) | base-patch16-224 (교체 검증) |
+|---|---|---|---|
+| `pixel_values` | [B, 3, 512, 512] | [B, 3, 384, 384] | [B, 3, 224, 224] |
+| 인코더 출력 | [B, 1024, 1152] | [B, 729, 1152] | [B, 196, 768] |
+| Projector 입력 차원 | 1152 | 1152 | 768 |
 
 전처리와 인코더의 토큰 수가 어긋나면 `vlm.py`의 자리 수 검사가 `ValueError`를 낸다.
 
@@ -687,21 +828,15 @@ processor   = AutoImageProcessor(name)         → 입력 해상도 자동 리�
 
 인코더를 바꾸면 Projector 입력 차원이 달라지므로 학습한 `projector.pt`는 재사용할 수 없다. 인코더 비교 실험은 인코더마다 B를 따로 돌린다.
 
-## 11. 실험 계획
+## 13. 남은 작업
 
-| 실험 | Projector | LoRA | 비고 |
-|---|---|---|---|
-| A | 랜덤 초기화 (seed 0) | 없음 | 학습 없는 baseline |
-| B | 학습 | 없음 | `lr=1e-3` |
-| C | B 가중치 고정 | 학습 | |
-| D | B 가중치에서 계속 학습 | 학습 | |
+| 작업 | 상태 |
+|---|---|
+| 실험 A, B 학습·평가 | 완료 ([결과 요약](#결과-요약)) |
+| 실험 C 학습·평가 | 진행 중 |
+| 실험 D 학습·평가 | 노트북 작성 완료, 실행 예정 |
+| 최종 모델 선택 후 `test.jsonl`(1,800문항)로 한 번 평가 | 예정 |
+| 시연용 추론 스크립트 (이미지 폴더 + 직접 입력한 질문 → 결과 CSV) | 예정 |
 
-A~D 모두 같은 `val.jsonl`로 평가한다. 평가 지표는 유형별로 count = Accuracy / MAE, attribute·spatial = Accuracy, ocr = EM / CER.
-
-사전학습 VLM, 사전학습된 Projector·멀티모달 LoRA 가중치, 최종 답변용 외부 VLM API는 사용하지 않는다.
-
-다음 작업 순서:
-
-1. `scripts/train.py`: 8절 루프에 설정 파일, 스케줄러, 검증 loss, 로그(`train_log.jsonl`), `projector.pt` 저장 추가
-2. `scripts/evaluate.py`와 `src/metrics.py`: 왼쪽 패딩 생성 → 정규화 → 유형별 지표
-3. A, B 평가 후 `peft`로 LoRA를 붙여 C, D 진행
+- 검증셋은 best epoch 선택과 실험 비교에 썼기 때문에, 최종 성능은 학습·선택에 쓰지 않은 test셋으로 보고한다.
+- 검증셋 3,372문항이면 정확도 60% 근처에서 95% 신뢰구간이 약 ±1.7%p다. 문자 유형(399문항)은 약 ±4.8%p라, 실험 간 차이가 작을 때는 같은 문항에서 한쪽만 맞힌 개수로 비교한다.
