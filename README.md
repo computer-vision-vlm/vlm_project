@@ -256,7 +256,7 @@ uv run --with pyarrow python scripts/download_data.py
 | `download_data.py --steps dedup` | 개별 다운로드 후 val에서 train과 중복된 이미지를 제거한다 |
 | `download_data.py --steps test` | 저장된 train/val을 기준으로 test를 선별한다 |
 
-개별 다운로드에는 같은 출처·shard 범위와 `--val-ratio`를 사용한다. 개별 실행과 통합 실행은 난수 소비 순서가 달라 일부 문항이나 행 순서가 달라질 수 있다. 기존 실험을 재현할 때는 빈 출력 폴더에 통합 명령을 실행한다.
+개별 다운로드에는 같은 출처·shard 범위와 `--val-ratio`를 사용한다. 학습 다운로드는 통합 실행과 같은 시드와 선별 순서를 사용한다. val 단독 다운로드는 독립 시드로 시작하므로 일부 검증 문항이나 행 순서가 달라질 수 있다. 기존 실험을 재현할 때는 빈 출력 폴더에 통합 명령을 실행한다.
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|

@@ -648,12 +648,7 @@ def build_training(out, args):
     save_test = not train_only and "test" in args.steps
     with TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
-        if train_only:
-            # 개별 다운로드는 각 분할을 같은 시드에서 시작한다.
-            build_train_val(work, args, splits=("train",))
-            build_train_val(work, args, splits=("val",))
-        else:
-            build_train_val(work, args)
+        build_train_val(work, args)
         hasher = ImageHasher(work)
         build_test(work, args, hasher)
 
