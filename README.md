@@ -132,6 +132,12 @@ uv run hf download Qwen/Qwen3-4B
 uv run --with pyarrow python scripts/download_data.py
 ```
 
+최종 모델 D+를 학습하려면 위 결과에 5단계를 이어 실행해 `train_plus.jsonl`을 만든다. `train.jsonl`, `val.jsonl`, `test.jsonl`은 바뀌지 않는다.
+
+```bash
+uv run --with pyarrow python scripts/download_data.py --steps plus
+```
+
 ### 1-3. 실험 실행
 
 학습과 평가는 노트북으로 한다. 각 노트북을 개별 커널에서 위에서 아래로 실행한다. C와 D는 B가 저장한 `outputs/b_alignment/projector.pt`에서 시작하므로 **B를 먼저** 실행해야 한다.
@@ -142,6 +148,7 @@ uv run --with pyarrow python scripts/download_data.py
 | 2 | `notebooks/03_b_alignment.ipynb` | Projector 학습 → 저장 → 검증 평가 → Hub 업로드 |
 | 3 | `notebooks/03_c_lora.ipynb` | B Projector 고정, LoRA 학습 → 저장 → 평가 → 업로드 |
 | 3 | `notebooks/03_d_joint.ipynb` | B Projector에서 시작해 Projector와 LoRA 함께 학습 → 저장 → 평가 → 업로드 |
+| 4 | `notebooks/03_d_joint.ipynb` (D+) | 같은 노트북에서 `CONFIG_FILE = "d_plus.yaml"`로 바꿔 실행. 데이터만 `train_plus.jsonl`로 바뀐다 |
 
 Qwen3-4B 학습은 A40(48GB)에서 batch 2로 했다(최대 할당 메모리 24.6GB). 로컬(Apple Silicon 등)에서는 전체 학습이 어렵다. 설정의 모델 이름을 `Qwen/Qwen3-0.6B`, dtype을 `float32`로 바꾸고 샘플 몇 개로 동작만 확인한다.
 
@@ -184,8 +191,10 @@ LLM과 비전 인코더 원본 가중치는 저장하지 않는다. 마지막 �
 | B | 학습 | 없음 | 1e-4 / 3 (best 복원) | 9,507,840 | `configs/b_alignment.yaml` | `outputs/b_alignment` / `vlm-b-alignment` |
 | C | B 가중치 로드 후 고정 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 2,949,120 | `configs/c_lora.yaml` | `outputs/c_lora` / `vlm-c-lora` |
 | D | B 가중치에서 시작해 함께 학습 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_joint.yaml` | `outputs/d_joint` / `vlm-d-joint` |
+| D+ | D와 동일 (데이터만 `train_plus.jsonl`) | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_plus.yaml` | `outputs/d_plus` / `vlm-d-plus` |
 
 - **비교 설계:** A→B는 Projector 정렬의 효과, B→C는 LoRA의 효과를 본다. C와 D는 lr, epoch, LoRA 설정, 데이터가 같고 Projector 학습 여부만 다르므로, C→D는 Projector 추가 학습의 효과다.
+- **D+ (최종 제출 모델):** A~D는 같은 train으로 비교하고, D+만 실사 공간·OCR 문항을 보강한 train으로 학습한다. D와 데이터 외 조건(B Projector 시작점, lr, epoch, LoRA, val)이 같으므로 D→D+는 데이터 보강의 효과다. A~D 비교표에는 넣지 않고 따로 보고한다.
 - **C·D의 lr과 epoch:** B가 epoch 3에서 과적합됐다(train loss는 내려가고 val loss는 올라감). LoRA는 Projector보다 학습 데이터를 더 빨리 외울 수 있으므로, C·D는 B의 절반 lr로 1 epoch만 학습한다.
 - **모든 실험 공통:** batch 2, AdamW(weight decay 0), warmup 5% + cosine 스케줄, gradient clipping 1.0, seed 0. early stopping은 patience 1, min_delta 0.001이다. 생성은 greedy(`do_sample=False`, `num_beams=1`), `max_new_tokens` 32, 왼쪽 패딩, thinking 끔이다.
 - **설정 파일 규칙:** `vision_encoder`와 `language_model` 절은 A~D 모두 같아야 한다. C·D 노트북은 B의 `projector.pt`에 저장된 설정과 비교해 다르면 멈춘다.
@@ -242,7 +251,7 @@ vlm_project/
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-스크립트는 네 단계를 이 순서로 실행한다.
+스크립트는 기본으로 네 단계를 이 순서로 실행한다. 5단계 `plus`는 D+용이라 `--steps plus`로 지정할 때만 실행한다.
 
 | 단계 | 하는 일 | 결과 |
 |---|---|---|
@@ -250,6 +259,7 @@ uv run --with pyarrow python scripts/download_data.py
 | 2. `test` | 1단계가 쓰지 않은 shard(이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다. train/val과 같은 이미지 id이거나 내용 해시(dHash, 해밍 거리 4 이하)가 거의 같은 사진은 뺀다 | `test.jsonl`, `test_stats.json` |
 | 3. `dedup` | val 중 train과 같은 사진을 쓰는 문항을 뺀다 (출처가 달라도 같은 원본 사진, 예: TallyQA와 GQA가 같은 Visual Genome 사진을 쓰는 경우) | `val.jsonl`, `stats.json` 갱신 |
 | 4. `extra` | 1~3단계가 쓰지 않은 shard의 **새 이미지**에서 train 문항을 추가한다. train/val/test와 같은 이미지 id이거나 val/test와 내용 해시가 거의 같은 사진은 뺀다. val·test는 바꾸지 않는다 | `train.jsonl`, `stats.json` 갱신, `train_extra.jsonl`, `extra_stats.json` |
+| 5. `plus` | 1~4단계 결과(train/val/test)에 없는 **새 이미지**에서 실사 공간(GQA)과 OCR(TextVQA) 문항만 더 고른다. 중복 사진 차단 규칙은 4단계와 같다. 기존 jsonl은 바꾸지 않는다 | `train_plus.jsonl`(= `train.jsonl` + 추가분), `train_plus_added.jsonl`, `plus_stats.json` |
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
@@ -283,12 +293,23 @@ uv run --with pyarrow python scripts/download_data.py
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
+5단계(D+용)에서 추가하는 문항:
+
+| 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
+|---|---|---|---|---|
+| GQA | 공간 8,000 (물체 이름 답 4,800 / yes·no 2,000 / 방향 1,200) | train_balanced 이미지 0~ (4단계가 쓴 이미지는 제외) | 1 | 테스트에서 공간이 8/21(38.1%)로 검증(68.0%)보다 크게 낮았다. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%라 "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다 |
+| TextVQA | 문자 6,000 | train 4~ (4단계가 쓴 이미지는 제외) | 1 | 문자 EM이 테스트 10/21(47.6%), 검증 48.6%로 계속 낮다. TextVQA train의 남은 이미지 수 때문에 공간보다 적게 잡았다 |
+
+- 합계 14,000문항을 더해 train_plus는 약 68,700문항이 된다. D 1 epoch가 54,726문항에 9시간 36분(A40)이었으므로 D+는 약 12시간으로 예상한다.
+- 정답 종류는 답이 `yes`/`no`면 yes·no, `left`/`right`/`top`/`bottom` 같은 방향어 한 단어면 방향, 나머지는 물체 이름으로 나눈다(`spatial_answer_kind`).
+- 실제 추가 수, 건너뛴 이미지 수, 사용 shard는 실행 후 `plus_stats.json`에 남는다. 4단계를 다시 실행하면 `--steps plus --overwrite`로 5단계도 다시 만들어야 한다.
+
 자주 쓰는 옵션:
 
 | 옵션 | 설명 |
 |---|---|
 | `--out data/vqa` | 저장 폴더 |
-| `--steps train test dedup extra` | 일부 단계만 실행 (예: `--steps extra --overwrite`). 순서는 항상 train → test → dedup → extra |
+| `--steps train test dedup extra plus` | 일부 단계만 실행 (예: `--steps extra --overwrite`). 순서는 항상 train → test → dedup → extra → plus. 기본은 plus를 뺀 네 단계 |
 | `--overwrite` | 기본은 이미 있는 `train/val/test.jsonl`, `train_extra.jsonl`을 덮어쓰지 않고 멈춘다. 다시 만들려면 이 옵션이나 빈 `--out` 폴더를 쓴다. `--steps extra --overwrite`는 이전 추가분을 빼고 다시 고른다 |
 | `--cap`, `--val-cap`, `--test-cap` | 출처×유형별 최대 문항 수 (기본 4000 / 400 / 200) |
 | `--sources` | 일부 출처만 (기본: gqa vqav2 tallyqa textvqa clevr) |
