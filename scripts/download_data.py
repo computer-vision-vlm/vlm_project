@@ -1,59 +1,27 @@
-"""
-VQA 데이터 다운로드·정리 스크립트 (train / val / test를 한 번에 만든다)
-
-공개 VQA 데이터셋의 일부 shard를 HF Hub에서 받아 네 유형(count / attribute / spatial / ocr)으로 정리한다.
-결과: data/vqa/{train,val,test}.jsonl, stats.json, test_stats.json, images/<source>/<id>.jpg
-      (4단계는 train.jsonl에 문항을 추가하고, 추가분 기록 train_extra.jsonl과 extra_stats.json을 남긴다)
-
-실행:  uv run --with pyarrow python scripts/download_data.py
-       (단계 일부만: --steps train test dedup extra 중 선택. 기본은 네 단계를 이 순서대로 모두 실행)
-
-단계
-  1) train : 출처별 shard에서 train / val 문항을 고른다.
-             GQA·TextVQA는 공식 분할을 쓰고, 나머지는 이미지 id 해시로 9:1 분할한다.
-  2) test  : 1단계가 쓰지 않은 shard(또는 이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다.
-             train/val과 같은 이미지 id이거나 내용 해시(dHash)가 거의 같은 사진은 뺀다.
-  3) dedup : val 중 train과 같은 사진(출처가 달라도, 예: TallyQA와 GQA의 Visual Genome 사진)을 쓰는 문항을 뺀다.
-  4) extra : 1~3단계가 쓰지 않은 shard에서 새 이미지의 문항을 골라 train.jsonl에 추가한다.
-             train/val/test와 이미지 id가 같거나 val/test와 내용 해시가 거의 같은 사진은 뺀다.
-             val.jsonl, test.jsonl은 바꾸지 않는다.
-
-출처별 사용 shard (기본값)
-  출처     | train / val                               | test
-  GQA      | val_balanced 이미지 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지
-  VQAv2    | validation 0~9                            | validation 10, 11
-  TallyQA  | test 0~1                                  | test 2
-  TextVQA  | train 0~3 → train, validation 0 → val     | validation 1
-  CLEVR    | val 0~1                                   | val 2
-
-extra 단계 shard (목표 문항 수를 채울 때까지 앞에서부터 차례로 읽는다)
-  GQA train_balanced 0~ / VQAv2 validation 12~ / TallyQA test 3~ / TextVQA train 4~ / CLEVR val 3~
-
-JSONL 한 줄 = {"id", "image", "question", "answer", "answers", "type", "source", "split"}
-  image   : data/vqa 기준 상대 경로
-  answer  : 학습 타깃(소문자, 짧은 답). count는 숫자 문자열
-  answers : 원본 정답 후보 목록(OCR EM 투표, 분석용)
-
-재현성: 시드(0)와 해시 분할을 쓰므로 같은 인자로 빈 폴더에 실행하면 같은 결과가 나온다.
-단, HF 데이터셋 저장소가 업데이트되면 달라질 수 있다.
-"""
+"""VQA 원본에서 train / val / test 데이터를 구성한다. 분할별 실행 방법과 단계는 README의 데이터 절을 참고한다."""
 from __future__ import annotations
 
 import argparse
-import ast
 import collections
-import hashlib
 import io
 import json
 import random
-import re
 import sys
+from itertools import chain
 from pathlib import Path
 
-import numpy as np
 import pyarrow.parquet as pq
+from filelock import FileLock
 from huggingface_hub import hf_hub_download
 from PIL import Image
+
+# 파일 직접 실행과 python -m scripts.download_data 실행을 모두 지원한다.
+if __package__:
+    from .vqa_images import ImageHasher, NearDuplicateIndex, dhash, image_ids_by_source, image_index, img_bytes, write_jpeg
+    from .vqa_rules import clevr_type, gqa_type, literal, split_by_hash, textvqa_answer, vqav2_type
+else:
+    from vqa_images import ImageHasher, NearDuplicateIndex, dhash, image_ids_by_source, image_index, img_bytes, write_jpeg
+    from vqa_rules import clevr_type, gqa_type, literal, split_by_hash, textvqa_answer, vqav2_type
 
 SEED = 0
 TYPES = ("count", "attribute", "spatial", "ocr")
@@ -64,38 +32,6 @@ VQAV2_REPO = "lmms-lab/VQAv2"
 TALLYQA_REPO = "vikhyatk/tallyqa-test"
 TEXTVQA_REPO = "lmms-lab/textvqa"
 CLEVR_REPO = "kevinnejad/clevr_val"
-
-SPATIAL_RE = re.compile(
-    r"\b(left|right|behind|in front|front of|above|below|under|beneath|on top|top of|"
-    r"next to|beside|near|inside|outside|between|bottom|top|side of)\b", re.I)
-
-
-# ============================================================================= 공통 유틸
-def literal(v):
-    """parquet에 문자열로 저장된 python 리터럴(list/dict)을 복원한다."""
-    if isinstance(v, str):
-        try:
-            return ast.literal_eval(v)
-        except (ValueError, SyntaxError):
-            return v
-    return v
-
-
-def img_bytes(v) -> bytes:
-    return v["bytes"] if isinstance(v, dict) else v
-
-
-def is_jpeg(data: bytes) -> bool:
-    return data[:3] == b"\xff\xd8\xff"
-
-
-def split_by_hash(key: str, val_ratio: float) -> str:
-    h = int(hashlib.md5(key.encode()).hexdigest(), 16) % 1000
-    return "val" if h < val_ratio * 1000 else "train"
-
-
-def majority(answers: list[str]) -> str:
-    return collections.Counter(a.strip().lower() for a in answers if a and a.strip()).most_common(1)[0][0]
 
 
 def shard(repo: str, filename: str):
@@ -118,50 +54,6 @@ def write_jsonl(path: Path, rows: list[dict]):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
-# ----------------------------------------------------------------------------- 출처별 유형 분류 (train/test 공통 규칙)
-def gqa_type(r: dict) -> str | None:
-    """semantic=attr → attribute, semantic=rel + 공간어 → spatial."""
-    t = literal(r["types"])
-    if t.get("structural") not in ("query", "choose", "verify"):
-        return None
-    if t.get("semantic") == "attr":
-        return "attribute"
-    if t.get("semantic") == "rel" and SPATIAL_RE.search(r["question"]):
-        return "spatial"
-    return None
-
-
-def vqav2_type(question_type: str, answer: str) -> str | None:
-    """'how many' + 숫자 답 → count, 'what color' → attribute."""
-    if question_type.startswith("how many"):
-        return "count" if answer.isdigit() else None
-    if question_type.startswith("what color"):
-        return "attribute"
-    return None
-
-
-def clevr_type(question_type: str, question: str) -> str | None:
-    """count / query_attribute_* → attribute 또는 spatial(공간어 포함) / exist 중 공간어 포함 → spatial."""
-    if question_type == "count":
-        return "count"
-    if question_type.startswith("query_attribute"):
-        return "spatial" if SPATIAL_RE.search(question) else "attribute"
-    if question_type == "exist" and SPATIAL_RE.search(question):
-        return "spatial"
-    return None
-
-
-def textvqa_answer(r: dict) -> tuple[str, list[str]] | None:
-    """10명 응답의 최빈값을 정답으로. 답할 수 없는 문항은 뺀다."""
-    answers = [a for a in literal(r["answers"]) if a]
-    if not answers:
-        return None
-    ans = majority(answers)
-    if ans in ("unanswerable", "unknown"):
-        return None
-    return ans, answers
-
-
 def gqa_questions_by_image(q_file: str) -> dict[str, list]:
     by_image: dict[str, list] = collections.defaultdict(list)
     for r in shard(GQA_REPO, q_file):
@@ -171,54 +63,13 @@ def gqa_questions_by_image(q_file: str) -> dict[str, list]:
     return by_image
 
 
-# ----------------------------------------------------------------------------- 이미지 내용 해시 (중복 사진 판별)
-def dhash(image: Image.Image) -> int:
-    """9x8 흑백 축소 후 가로 인접 픽셀 대소 비교 → 64bit. 재인코딩·리사이즈에 강하다."""
-    g = np.asarray(image.convert("L").resize((9, 8), Image.Resampling.LANCZOS), dtype=np.int16)
-    bits = (g[:, 1:] > g[:, :-1]).flatten()
-    return int(np.packbits(bits).view(">u8")[0])
-
-
-_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
-
-
-class NearDuplicateIndex:
-    """이미지 해시 모음. 해밍 거리 max_distance 이하면 같은 사진으로 본다."""
-
-    def __init__(self, hashes: list[int], max_distance: int):
-        self.hashes = np.array(hashes, dtype=np.uint64)
-        self.max_distance = max_distance
-
-    def is_duplicate(self, h: int) -> bool:
-        x = np.bitwise_xor(self.hashes, np.uint64(h))
-        distances = _POPCOUNT[x.view(np.uint8)].reshape(-1, 8).sum(axis=1)
-        return bool((distances <= self.max_distance).any())
-
-    def add(self, h: int):
-        self.hashes = np.append(self.hashes, np.uint64(h))
-
-
-class ImageHasher:
-    """저장된 이미지의 dHash를 계산하고, 같은 실행 안에서는 다시 계산하지 않는다."""
-
-    def __init__(self, root: Path):
-        self.root = root
-        self.cache: dict[str, int] = {}
-
-    def __call__(self, rel: str) -> int:
-        if rel not in self.cache:
-            with Image.open(self.root / rel) as im:
-                self.cache[rel] = dhash(im)
-        return self.cache[rel]
-
-
 # ============================================================================= 1단계: train / val
 class TrainValWriter:
-    def __init__(self, out: Path, cap: int, val_cap: int, rng: random.Random):
+    def __init__(self, out: Path, cap: int, val_cap: int, rng: random.Random, splits=("train", "val")):
         self.out = out
         self.cap, self.val_cap = cap, val_cap
         self.rng = rng
-        self.rows: dict[str, list] = {"train": [], "val": []}
+        self.rows: dict[str, list] = {split: [] for split in splits}
         self.count = collections.Counter()  # (source, type, split) → 개수
         self.saved_images: set[str] = set()
 
@@ -231,18 +82,14 @@ class TrainValWriter:
         if rel in self.saved_images:
             return rel
         path = self.out / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
-            if is_jpeg(data):                       # 이미 JPEG → 그대로 저장
-                path.write_bytes(data)
-            else:                                   # PNG 등 → JPEG 변환
-                Image.open(io.BytesIO(data)).convert("RGB").save(path, quality=92)
+            write_jpeg(path, data)
         self.saved_images.add(rel)
         return rel
 
     def add(self, *, source, typ, split, image_id, data, question, answer, answers=None, qid=None) -> bool:
         answer = str(answer).strip().lower()
-        if not answer or self.full(source, typ, split):
+        if split not in self.rows or not answer or self.full(source, typ, split):
             return False
         rel = self.save_image(source, image_id, data)
         self.rows[split].append({
@@ -259,19 +106,39 @@ class TrainValWriter:
             write_jsonl(self.out / f"{split}.jsonl", rows)
         stats = {f"{s}/{t}/{sp}": n for (s, t, sp), n in sorted(self.count.items())}
         stats["images"] = len(self.saved_images)
+        if len(self.rows) == 1:
+            stats = self.merge_other_split_stats(stats)
         (self.out / "stats.json").write_text(json.dumps(stats, indent=2))
         return stats
 
+    def merge_other_split_stats(self, stats):
+        """분할 하나만 생성했을 때는 다른 JSONL의 개수와 보강·중복 제거 이력도 보존한다."""
+        other = "val" if "train" in self.rows else "train"
+        manifest = self.out / f"{other}.jsonl"
+        if manifest.exists():
+            other_rows = read_jsonl(manifest)
+            stats.update(collections.Counter(f"{r['source']}/{r['type']}/{other}" for r in other_rows))
+            stats["images"] = len(self.saved_images.union(r["image"] for r in other_rows))
+
+            stats_path = self.out / "stats.json"
+            if stats_path.exists():
+                previous = json.loads(stats_path.read_text())
+                key = "train_added_by_extra" if other == "train" else "val_removed_as_train_duplicate"
+                if key in previous:
+                    stats[key] = previous[key]
+        return dict(sorted(stats.items()))
+
 
 def train_gqa(w: TrainValWriter, a):
-    """GQA balanced: val_balanced → train, testdev → val. 이미지당 유형별 최대 2문항."""
+    """프로젝트 분할은 val_balanced → train, testdev → val. 이미지당 유형별 최대 2문항."""
     plan = {
         "train": ("val_balanced_instructions/val-00000-of-00001.parquet",
                   [f"val_balanced_images/val-{i:05d}-of-00003.parquet" for i in range(a.gqa_image_shards)]),
         "val": ("testdev_balanced_instructions/testdev-00000-of-00001.parquet",
                 ["testdev_balanced_images/testdev-00000-of-00001.parquet"]),
     }
-    for split, (q_file, img_files) in plan.items():
+    for split in w.rows:
+        q_file, img_files = plan[split]
         by_image = gqa_questions_by_image(q_file)
         for f in img_files:
             for img in shard(GQA_REPO, f):
@@ -318,6 +185,8 @@ def train_textvqa(w: TrainValWriter, a):
     files = [("train", f"data/train-{i:05d}-of-00020.parquet") for i in range(a.textvqa_train_shards)] + \
             [("val", f"data/validation-{i:05d}-of-00003.parquet") for i in range(a.textvqa_val_shards)]
     for split, f in files:
+        if split not in w.rows:
+            continue
         for r in shard(TEXTVQA_REPO, f):
             picked = textvqa_answer(r)
             if picked is None:
@@ -343,15 +212,16 @@ TRAIN_SOURCES = {"gqa": train_gqa, "vqav2": train_vqav2, "tallyqa": train_tallyq
                  "textvqa": train_textvqa, "clevr": train_clevr}
 
 
-def build_train_val(out: Path, a):
-    print("\n#### 1단계: train / val", flush=True)
-    w = TrainValWriter(out, a.cap, a.val_cap, random.Random(SEED))
+def build_train_val(out: Path, a, splits=("train", "val")):
+    print(f"\n#### 1단계: {' / '.join(splits)}", flush=True)
+    w = TrainValWriter(out, a.cap, a.val_cap, random.Random(SEED), splits)
     for name in a.sources:
         print(f"== {name}", flush=True)
         TRAIN_SOURCES[name](w, a)
     stats = w.flush()
     print(json.dumps(stats, indent=2))
-    print(f"train={len(w.rows['train'])} val={len(w.rows['val'])} images={len(w.saved_images)} -> {out}")
+    totals = " ".join(f"{split}={len(rows)}" for split, rows in w.rows.items())
+    print(f"{totals} images={len(w.saved_images)} -> {out}")
 
 
 # ============================================================================= 2단계: test
@@ -385,12 +255,7 @@ class TestWriter:
             return False
 
         rel = f"images/{source}/{image_id}.jpg"
-        path = self.out / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if is_jpeg(data):
-            path.write_bytes(data)                         # JPEG 원본 그대로
-        else:
-            image.save(path, quality=92)
+        write_jpeg(self.out / rel, data, image)
 
         self.index.add(h)
         self.taken_images.add((source, image_id))
@@ -470,14 +335,10 @@ TEST_SOURCES = {"gqa": test_gqa, "vqav2": test_vqav2, "tallyqa": test_tallyqa,
 
 def build_test(out: Path, a, hasher: ImageHasher):
     print("\n#### 2단계: test", flush=True)
-    used_ids, images = collections.defaultdict(set), set()
-    for split in ("train", "val"):
-        for r in read_jsonl(out / f"{split}.jsonl"):
-            used_ids[r["source"]].add(Path(r["image"]).stem)
-            images.add(r["image"])
-    images = sorted(images, key=lambda rel: out / rel)
-    print(f"train/val 이미지 {len(images)}장 해시 계산 중...", flush=True)
-    index = NearDuplicateIndex([hasher(rel) for rel in images], a.max_distance)
+    splits = {name: read_jsonl(out / f"{name}.jsonl") for name in ("train", "val")}
+    used_ids = image_ids_by_source(splits)
+    print("train/val 이미지 해시 계산 중...", flush=True)
+    index = image_index(chain(splits["train"], splits["val"]), hasher, a.max_distance)
 
     w = TestWriter(out, a.test_cap, used_ids, index)
     rng = random.Random(SEED)
@@ -493,7 +354,7 @@ def dedup_val(out: Path, a, hasher: ImageHasher):
     """val 중 train과 같은 사진을 쓰는 문항을 뺀다. 여러 번 실행해도 결과가 같다."""
     print("\n#### 3단계: val 중복 제거", flush=True)
     train, val = read_jsonl(out / "train.jsonl"), read_jsonl(out / "val.jsonl")
-    train_index = NearDuplicateIndex([hasher(p) for p in sorted({r["image"] for r in train})], a.max_distance)
+    train_index = image_index(train, hasher, a.max_distance)
     duplicate_images = {p for p in sorted({r["image"] for r in val}) if train_index.is_duplicate(hasher(p))}
 
     kept = [r for r in val if r["image"] not in duplicate_images]
@@ -561,11 +422,7 @@ class ExtraWriter:
                 self.skipped["near-duplicate of val/test image"] += 1
             else:
                 path = self.out / f"images/{source}/{image_id}.jpg"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if is_jpeg(data):
-                    path.write_bytes(data)                 # JPEG 원본 그대로
-                else:
-                    image.save(path, quality=92)
+                write_jpeg(path, data, image)
                 ok = True
         self.image_ok[key] = ok
         return ok
@@ -680,13 +537,9 @@ def build_extra(out: Path, a, hasher: ImageHasher):
     previous = {r["id"] for r in read_jsonl(extra_path)} if extra_path.exists() else set()
     splits["train"] = [r for r in splits["train"] if r["id"] not in previous]
     base_count = len(splits["train"])
-    used_ids = collections.defaultdict(set)
-    for rows in splits.values():
-        for r in rows:
-            used_ids[r["source"]].add(Path(r["image"]).stem)
-    eval_images = sorted({r["image"] for s in ("val", "test") for r in splits[s]})
-    print(f"val/test 이미지 {len(eval_images)}장 해시 계산 중...", flush=True)
-    index = NearDuplicateIndex([hasher(rel) for rel in eval_images], a.max_distance)
+    print("val/test 이미지 해시 계산 중...", flush=True)
+    used_ids = image_ids_by_source(splits)
+    index = image_index(chain(splits["val"], splits["test"]), hasher, a.max_distance)
 
     w = ExtraWriter(out, used_ids, index, random.Random(SEED))
     for name in a.sources:
@@ -723,39 +576,59 @@ def build_extra(out: Path, a, hasher: ImageHasher):
 
 
 # ============================================================================= main
-def main():
+def parse_args(split=None):
     ap = argparse.ArgumentParser(description="VQA train/val/test 데이터 다운로드·정리")
     ap.add_argument("--out", default="data/vqa")
-    ap.add_argument("--steps", nargs="+", choices=STEPS, default=list(STEPS),
-                    help="실행할 단계 (항상 train → test → dedup → extra 순서로 실행)")
+    if split is None:
+        mode = ap.add_mutually_exclusive_group()
+        mode.add_argument("--split", choices=("train", "val"), help="1단계에서 지정한 분할만 저장")
+        mode.add_argument("--steps", nargs="+", choices=STEPS, default=STEPS,
+                          help="실행할 단계. 기본 순서는 train → test → dedup → extra")
+    else:
+        ap.description = f"VQA {split} 분할 다운로드"
+        ap.set_defaults(split=split, steps=(), cap=0, val_cap=0, gqa_image_shards=0,
+                        textvqa_train_shards=0, textvqa_val_shards=0)
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 결과 jsonl을 덮어쓴다")
     ap.add_argument("--sources", nargs="+", choices=list(TRAIN_SOURCES), default=list(TRAIN_SOURCES))
-    ap.add_argument("--cap", type=int, default=4000, help="train: 출처×유형별 최대 문항 수")
-    ap.add_argument("--val-cap", type=int, default=400, help="val: 출처×유형별 최대 문항 수")
-    ap.add_argument("--test-cap", type=int, default=200, help="test: 출처×유형별 최대 문항 수")
+    if split != "val":
+        ap.add_argument("--cap", type=int, default=4000, help="train: 출처×유형별 최대 문항 수")
+    if split != "train":
+        ap.add_argument("--val-cap", type=int, default=400, help="val: 출처×유형별 최대 문항 수")
+    if split is None:
+        ap.add_argument("--test-cap", type=int, default=200, help="test: 출처×유형별 최대 문항 수")
     ap.add_argument("--val-ratio", type=float, default=0.1, help="자체 분할 출처의 val 비율")
-    ap.add_argument("--max-distance", type=int, default=4, help="dHash 해밍 거리 이하면 같은 사진으로 판단")
+    if split is None:
+        ap.add_argument("--max-distance", type=int, default=4, help="dHash 해밍 거리 이하면 같은 사진으로 판단")
     # train/val에 쓰는 shard 수. test는 그 다음 shard를 쓴다.
-    ap.add_argument("--gqa-image-shards", type=int, default=3)      # 각 ~0.48 GB
+    if split != "val":
+        ap.add_argument("--gqa-image-shards", type=int, default=3)      # 각 ~0.48 GB
     ap.add_argument("--vqav2-shards", type=int, default=10)         # 각 ~0.10 GB (test: +2개)
     ap.add_argument("--tallyqa-shards", type=int, default=2)        # 각 ~0.46 GB (test: +1개)
-    ap.add_argument("--textvqa-train-shards", type=int, default=4)  # 각 ~0.30 GB
-    ap.add_argument("--textvqa-val-shards", type=int, default=1)    # 각 ~0.31 GB (test: +1개)
+    if split != "val":
+        ap.add_argument("--textvqa-train-shards", type=int, default=4)  # 각 ~0.30 GB
+    if split != "train":
+        ap.add_argument("--textvqa-val-shards", type=int, default=1)    # 각 ~0.31 GB (test: +1개)
     ap.add_argument("--clevr-shards", type=int, default=2)          # 각 ~0.02 GB (test: +1개)
-    a = ap.parse_args()
+    return ap.parse_args()
 
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+
+def check_step_files(out, a):
+    """선택한 단계의 입력 파일과 덮어쓰기 조건을 확인한다."""
 
     # 오래 걸리는 다운로드 전에, 기존 결과를 실수로 덮어쓰지 않는지 먼저 확인한다.
+    if a.split:
+        targets = [f"{a.split}.jsonl"]
+    else:
+        outputs = {"train": ("train.jsonl", "val.jsonl"), "test": ("test.jsonl",),
+                   "dedup": (), "extra": ("train_extra.jsonl",)}
+        targets = [filename for step in a.steps for filename in outputs[step]]
     if not a.overwrite:
-        targets = (["train.jsonl", "val.jsonl"] if "train" in a.steps else []) + \
-                  (["test.jsonl"] if "test" in a.steps else []) + \
-                  (["train_extra.jsonl"] if "extra" in a.steps else [])
         existing = [str(out / f) for f in targets if (out / f).exists()]
         if existing:
             sys.exit(f"이미 있는 파일: {', '.join(existing)}\n"
                      f"새로 만들려면 빈 폴더를 --out으로 주거나 --overwrite를 붙이세요.")
+    if a.split:
+        return
     for f in (["train.jsonl", "val.jsonl"] if "train" not in a.steps else []) + \
              (["test.jsonl"] if "extra" in a.steps and "test" not in a.steps else []):
         if not (out / f).exists():
@@ -764,15 +637,31 @@ def main():
     if "test" in a.steps and "train" not in a.steps and (out / "train_extra.jsonl").exists():
         sys.exit("train.jsonl에 4단계 추가분이 들어 있어 test만 다시 만들 수 없습니다. train 단계부터 다시 실행하세요.")
 
+
+def main(split=None):
+    args = parse_args(split)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    # 같은 폴더로 분할을 동시에 내려받아도 공통 통계와 JSONL이 서로 어긋나지 않게 한다.
+    with FileLock(out / ".download.lock"):
+        check_step_files(out, args)
+        if args.split:
+            build_train_val(out, args, splits=(args.split,))
+            print("분할 간 이미지 중복 검사는 train과 val을 모두 받은 뒤 --steps dedup으로 실행하세요.")
+            return
+        run_steps(out, args)
+
+
+def run_steps(out, args):
     hasher = ImageHasher(out)
-    if "train" in a.steps:
-        build_train_val(out, a)
-    if "test" in a.steps:
-        build_test(out, a, hasher)
-    if "dedup" in a.steps:
-        dedup_val(out, a, hasher)
-    if "extra" in a.steps:
-        build_extra(out, a, hasher)
+    if "train" in args.steps:
+        build_train_val(out, args)
+    if "test" in args.steps:
+        build_test(out, args, hasher)
+    if "dedup" in args.steps:
+        dedup_val(out, args, hasher)
+    if "extra" in args.steps:
+        build_extra(out, args, hasher)
     print("\n완료:", out)
 
 

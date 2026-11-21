@@ -201,7 +201,11 @@ vlm_project/
 │   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
 │   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
 ├── scripts/
-│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성
+│   ├── download_train.py      # train 분할 다운로드
+│   ├── download_val.py        # val 분할 다운로드
+│   ├── download_data.py       # 공통 수집 로직과 전체 데이터 구성
+│   ├── vqa_rules.py           # 문항 선별과 이미지 ID 기반 분할
+│   └── vqa_images.py          # 이미지 저장과 유사 이미지 검사
 ├── src/
 │   ├── data/
 │   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
@@ -236,7 +240,26 @@ vlm_project/
 
 ## 4. 데이터
 
-`scripts/download_data.py` 하나가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 10GB) 네 유형으로 정리하고 train / val / test를 모두 만든다. 명령 한 줄이면 된다.
+프로젝트 루트에서 필요한 분할의 파일을 실행한다. 각 명령은 해당 JSONL과 이미지를 만들고 공통 `stats.json`을 갱신한다. 기본 저장 위치는 `data/vqa/`이며 두 파일은 어느 순서로 실행해도 된다.
+
+```bash
+uv run --with pyarrow python scripts/download_train.py
+uv run --with pyarrow python scripts/download_val.py
+```
+
+GQA와 TextVQA는 선택한 분할에 필요한 원본 shard만 읽는다. VQAv2·TallyQA·CLEVR는 두 분할이 같은 원본 shard를 사용하므로 이미지 ID 해시로 해당 분할을 고른다. 두 명령에는 같은 `--val-ratio`와 shard 범위를 사용한다. 이미 받은 shard는 Hugging Face 캐시에서 재사용한다.
+
+두 분할을 받은 뒤에는 학습·검증 간 유사 이미지를 검사할 수 있다. test와 추가 학습 문항까지 구성하려면 아래 두 번째 명령을 실행한다.
+
+```bash
+# train과 val만 사용할 때
+uv run --with pyarrow python scripts/download_data.py --steps dedup
+
+# test와 추가 학습 문항까지 사용할 때
+uv run --with pyarrow python scripts/download_data.py --steps test dedup extra
+```
+
+기존 실험 데이터를 재현하려면 빈 폴더에서 아래 통합 명령을 사용한다. 개별 실행은 분할마다 난수 시드를 초기화하므로 통합 실행과 선택 문항이나 행 순서가 달라질 수 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
@@ -253,7 +276,7 @@ uv run --with pyarrow python scripts/download_data.py
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
-| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 공식: val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
+| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 프로젝트 매핑: val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
 | VQAv2 | count, attribute | `how many` + 숫자 답 → 수량, `what color` → 속성 | validation shard 0~9, 이미지 id 해시 9:1 | validation shard 10, 11 |
 | TallyQA | count | 전부 counting | test shard 0~1, 이미지 해시 9:1 | test shard 2 |
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
