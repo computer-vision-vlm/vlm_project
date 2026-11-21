@@ -19,3 +19,6 @@ data/vqa/
 # archives / OS files
 *.tar
 .DS_Store
+
+# 테스트 코드 (제출물에 포함하지 않음)
+tests/
