@@ -210,7 +210,9 @@ vlm_project/
 │   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
 │   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
 ├── scripts/
-│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성
+│   ├── download_data.py       # 출처별 다운로드 및 단계 실행
+│   ├── vqa_rules.py           # 문항 유형, 대표 정답, 이미지 ID 기반 분할
+│   └── vqa_images.py          # JPEG 저장, 이미지 ID와 dHash 검사
 ├── src/
 │   ├── data/
 │   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
@@ -245,11 +247,32 @@ vlm_project/
 
 ## 4. 데이터
 
-`scripts/download_data.py` 하나가 HF Hub의 공개 데이터셋에서 일부 shard만 받아(약 10GB) 네 유형으로 정리하고 train / val / test를 모두 만든다. 명령 한 줄이면 된다.
+다운로드 단계에서 공개 데이터셋 5종의 문항을 수량·속성·공간 관계·OCR로 분류하고, JPEG 이미지와 분할별 JSONL을 저장한다. 실행 순서는 [download_data.py](scripts/download_data.py), 문항 선별과 분할 기준은 [vqa_rules.py](scripts/vqa_rules.py), 이미지 저장과 누수 검사는 [vqa_images.py](scripts/vqa_images.py)에서 확인할 수 있다.
+
+**A~D 전체 데이터 생성**
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
 ```
+
+**train 또는 val 개별 다운로드**
+
+아래 명령은 각각 1단계의 지정된 분할만 생성한다. 어느 쪽부터 실행해도 되며, 같은 출력 폴더와 같은 출처·분할 옵션을 사용한다.
+
+```bash
+uv run --with pyarrow python scripts/download_data.py --split train --out data/vqa_split
+uv run --with pyarrow python scripts/download_data.py --split val --out data/vqa_split
+```
+
+GQA·TextVQA는 요청한 분할에 해당하는 원본 shard만 읽는다. VQAv2·TallyQA·CLEVR는 train과 val이 같은 원본 shard를 공유하므로 이를 받아 이미지 ID 해시로 선별한다. 기본 검증 비율 10%는 이 세 출처의 후보 이미지를 나누는 기준이다. 최종 문항 수에는 유형별 상한과 학습 데이터 보강도 반영된다.
+
+두 파일을 받은 뒤에는 아래 명령으로 val 사진을 train 사진과 비교해 유사 이미지를 제거한다. test와 4단계 보강까지 필요하면 같은 폴더에서 `--steps test dedup extra`를 실행한다.
+
+```bash
+uv run --with pyarrow python scripts/download_data.py --steps dedup --out data/vqa_split
+```
+
+개별 다운로드는 각 실행에서 시드 0으로 시작한다. 전체 실행은 출처와 분할 사이에서 난수 상태를 이어가므로, 개별 실행과 전체 실행은 일부 선택 문항이나 행 순서가 달라질 수 있다. 기존 실험의 분할을 재현하려면 전체 생성 명령을 사용한다.
 
 스크립트는 기본으로 네 단계를 이 순서로 실행한다. 5단계 `plus`는 D+용이라 `--steps plus`로 지정할 때만 실행한다.
 
@@ -263,7 +286,7 @@ uv run --with pyarrow python scripts/download_data.py
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
-| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 공식: val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
+| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 프로젝트 매핑: 원본 val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
 | VQAv2 | count, attribute | `how many` + 숫자 답 → 수량, `what color` → 속성 | validation shard 0~9, 이미지 id 해시 9:1 | validation shard 10, 11 |
 | TallyQA | count | 전부 counting | test shard 0~1, 이미지 해시 9:1 | test shard 2 |
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
@@ -300,7 +323,7 @@ uv run --with pyarrow python scripts/download_data.py
 | GQA | 공간 8,000 (물체 이름 답 4,800 / yes·no 2,000 / 방향 1,200) | train_balanced 이미지 0~ (4단계가 쓴 이미지는 제외) | 1 | 테스트에서 공간이 8/21(38.1%)로 검증(68.0%)보다 크게 낮았다. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%라 "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다 |
 | TextVQA | 문자 6,000 | train 4~ (4단계가 쓴 이미지는 제외) | 1 | 문자 EM이 테스트 10/21(47.6%), 검증 48.6%로 계속 낮다. TextVQA train의 남은 이미지 수 때문에 공간보다 적게 잡았다 |
 
-- 합계 14,000문항을 더해 train_plus는 약 68,700문항이 된다. D 1 epoch가 54,726문항에 9시간 36분(A40)이었으므로 D+는 약 12시간으로 예상한다.
+- 현재 검증한 D+ 구성은 train 54,726문항에 14,000문항을 더한 68,726문항이며, val 3,372문항과 test 1,800문항을 공통으로 사용한다. D 1 epoch가 54,726문항에 9시간 36분(A40)이었으므로 D+는 약 12시간으로 예상한다.
 - 정답 종류는 답이 `yes`/`no`면 yes·no, `left`/`right`/`top`/`bottom` 같은 방향어 한 단어면 방향, 나머지는 물체 이름으로 나눈다(`spatial_answer_kind`).
 - 실제 추가 수, 건너뛴 이미지 수, 사용 shard는 실행 후 `plus_stats.json`에 남는다. 4단계를 다시 실행하면 `--steps plus --overwrite`로 5단계도 다시 만들어야 한다.
 
@@ -332,7 +355,11 @@ JSONL 한 줄의 형식:
 - `image`는 `data/vqa/` 기준 상대 경로, `answer`는 소문자 학습 타깃(수량은 숫자 문자열), `answers`는 원본 정답 후보(EM 투표·CER 분석용)다.
 - 자체 분할한 출처는 이미지 단위로 나눠 train과 val에 같은 이미지가 없다.
 - test는 `"split": "test"`, id가 `<source>_test_<qid>` 형식이다.
-- 이미지는 모두 `.jpg`로 저장한다. JPEG 원본은 바이트 그대로 두고, PNG 원본(CLEVR)만 JPEG(quality 92)로 바꾼다. Dataset이 열 때 RGB로 바꾸고 processor가 리사이즈·정규화하므로 모델 입력에는 차이가 없다. PNG로 통일해도 화질 이득은 없고 용량만 3~5배 늘어난다.
+- JPEG 원본은 바이트 그대로 저장하고 다른 이미지 형식은 RGB JPEG(quality 92)로 변환한다.
+
+**모델 입력 전처리.** [VQADataset](src/data/dataset.py)은 JSONL의 상대 경로로 이미지를 열고 RGB로 변환한다. [VQAPreprocessor](src/data/preprocess.py)는 D 설정에서 SigLIP2 processor로 이미지를 512×512로 변환·정규화하고, 질문을 토큰화해 이미지 자리 1,024개를 확보한다. 학습 시 정답과 EOS를 붙이고 해당 구간만 손실에 포함한다. [VQACollator](src/data/collator.py)는 배치 내 텍스트를 패딩하고 이미지 텐서를 쌓는다.
+
+**누수 검사 범위.** test 생성은 같은 출처의 train/val 이미지 ID를 제외하고, 모든 출처의 train/val 및 이미 채택한 test 사진과 dHash를 비교한다. 보강 단계는 세 분할의 이미지 ID와 val/test의 dHash를 검사한다. 기본 해밍 거리 기준은 4 이하다. 별도 실사 대조에서는 신규 D+ 14,000문항과 val/test 사이에 같은 장면이 발견되지 않았지만, 기존 train에는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. 이 대조 결과와 스크립트가 자동으로 제거하는 범위를 구분해 기록한다.
 
 ## 5. 평가 방법
 
