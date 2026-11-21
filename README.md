@@ -132,7 +132,7 @@ uv run hf download Qwen/Qwen3-4B
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-최종 모델 D+를 학습하려면 위 결과에 5단계를 이어 실행해 `train_plus.jsonl`을 만든다. `train.jsonl`, `val.jsonl`, `test.jsonl`은 바뀌지 않는다.
+위 명령은 D+용 `train_plus.jsonl`도 생성한다. 기존 D용 데이터가 이미 준비된 폴더에서는 아래 명령으로 추가 14,000문항만 구성할 수 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py --steps plus
@@ -247,42 +247,25 @@ vlm_project/
 
 ## 4. 데이터
 
-다운로드 단계에서 공개 데이터셋 5종의 문항을 수량·속성·공간 관계·OCR로 분류하고, JPEG 이미지와 분할별 JSONL을 저장한다. 실행 순서는 [download_data.py](scripts/download_data.py), 문항 선별과 분할 기준은 [vqa_rules.py](scripts/vqa_rules.py), 이미지 저장과 누수 검사는 [vqa_images.py](scripts/vqa_images.py)에서 확인할 수 있다.
+프로젝트 루트에서 통합 명령을 실행하면 기존 실험의 학습 54,726문항(기본 32,726 + 보강 22,000), 검증 3,372문항, 테스트 1,800문항을 구성한다. 기본 출력 폴더는 `data/vqa/`다.
 
-**A~D 전체 데이터 생성**
+이 브랜치는 학습 데이터를 생성할 때 D+용 `train_plus.jsonl`도 저장한다. 기존 학습 54,726문항에 GQA 공간 8,000문항과 TextVQA OCR 6,000문항을 더한 목표는 **68,726문항**이다. 검증과 테스트는 D와 공유한다. 기존 54,726문항과 평가 파일이 있으면 `--steps plus`로 D+만 만들 수 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-**train 또는 val 개별 다운로드**
+**1단계 `train`** 안에서 평가용 사진을 먼저 정하고, 기본 train과 중복된 val 사진을 제거한 뒤, val/test 사진의 ID와 dHash를 기준으로 보강 문항을 선별한다. `train.jsonl`에는 기본 문항과 보강 문항이 함께 들어간다. `train_extra.jsonl`과 `extra_stats.json`에는 기존 보강 내역을 기록한다.
 
-아래 명령은 각각 1단계의 지정된 분할만 생성한다. 어느 쪽부터 실행해도 되며, 같은 출력 폴더와 같은 출처·분할 옵션을 사용한다.
+| 실행 명령 (아래 파일명 앞에 `uv run --with pyarrow python scripts/`를 붙인다) | 결과 |
+|---|---|
+| `download_data.py --steps train` | 보강을 포함한 train과 중복 제거한 val |
+| `download_train.py` | 보강을 포함한 train. 누수 검사용 val/test는 임시 폴더에서 구성한다 |
+| `download_val.py` | val만 내려받는다 |
+| `download_data.py --steps dedup` | 개별 다운로드 후 val에서 train과 중복된 이미지를 제거한다 |
+| `download_data.py --steps test` | 저장된 train/val을 기준으로 test를 선별한다 |
 
-```bash
-uv run --with pyarrow python scripts/download_data.py --split train --out data/vqa_split
-uv run --with pyarrow python scripts/download_data.py --split val --out data/vqa_split
-```
-
-GQA·TextVQA는 요청한 분할에 해당하는 원본 shard만 읽는다. VQAv2·TallyQA·CLEVR는 train과 val이 같은 원본 shard를 공유하므로 이를 받아 이미지 ID 해시로 선별한다. 기본 검증 비율 10%는 이 세 출처의 후보 이미지를 나누는 기준이다. 최종 문항 수에는 유형별 상한과 학습 데이터 보강도 반영된다.
-
-두 파일을 받은 뒤에는 아래 명령으로 val 사진을 train 사진과 비교해 유사 이미지를 제거한다. test와 4단계 보강까지 필요하면 같은 폴더에서 `--steps test dedup extra`를 실행한다.
-
-```bash
-uv run --with pyarrow python scripts/download_data.py --steps dedup --out data/vqa_split
-```
-
-개별 다운로드는 각 실행에서 시드 0으로 시작한다. 전체 실행은 출처와 분할 사이에서 난수 상태를 이어가므로, 개별 실행과 전체 실행은 일부 선택 문항이나 행 순서가 달라질 수 있다. 기존 실험의 분할을 재현하려면 전체 생성 명령을 사용한다.
-
-스크립트는 기본으로 네 단계를 이 순서로 실행한다. 5단계 `plus`는 D+용이라 `--steps plus`로 지정할 때만 실행한다.
-
-| 단계 | 하는 일 | 결과 |
-|---|---|---|
-| 1. `train` | 출처별 shard에서 train / val 문항을 고른다 | `train.jsonl`, `val.jsonl`, `stats.json` |
-| 2. `test` | 1단계가 쓰지 않은 shard(이미지)에서 출처×유형별 200문항, 이미지당 1문항을 고른다. train/val과 같은 이미지 id이거나 내용 해시(dHash, 해밍 거리 4 이하)가 거의 같은 사진은 뺀다 | `test.jsonl`, `test_stats.json` |
-| 3. `dedup` | val 중 train과 같은 사진을 쓰는 문항을 뺀다 (출처가 달라도 같은 원본 사진, 예: TallyQA와 GQA가 같은 Visual Genome 사진을 쓰는 경우) | `val.jsonl`, `stats.json` 갱신 |
-| 4. `extra` | 1~3단계가 쓰지 않은 shard의 **새 이미지**에서 train 문항을 추가한다. train/val/test와 같은 이미지 id이거나 val/test와 내용 해시가 거의 같은 사진은 뺀다. val·test는 바꾸지 않는다 | `train.jsonl`, `stats.json` 갱신, `train_extra.jsonl`, `extra_stats.json` |
-| 5. `plus` | 1~4단계 결과(train/val/test)에 없는 **새 이미지**에서 실사 공간(GQA)과 OCR(TextVQA) 문항만 더 고른다. 중복 사진 차단 규칙은 4단계와 같다. 기존 jsonl은 바꾸지 않는다 | `train_plus.jsonl`(= `train.jsonl` + 추가분), `train_plus_added.jsonl`, `plus_stats.json` |
+개별 다운로드에는 같은 출처·shard 범위와 `--val-ratio`를 사용한다. 학습 다운로드는 통합 실행과 같은 시드와 선별 순서를 사용한다. val 단독 다운로드는 독립 시드로 시작하므로 일부 검증 문항이나 행 순서가 달라질 수 있다. 기존 실험을 재현할 때는 빈 출력 폴더에 통합 명령을 실행한다.
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
@@ -292,7 +275,7 @@ uv run --with pyarrow python scripts/download_data.py --steps dedup --out data/v
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
 | CLEVR | count, attribute, spatial | `question_type`으로 분류 | val shard 0~1, 이미지 해시 9:1 | val shard 2 |
 
-4단계에서 추가하는 문항 (출처×유형별 목표 수를 채울 때까지 shard를 앞에서부터 읽는다):
+1단계에서 보강하는 문항 (출처×유형별 목표 수를 채울 때까지 shard를 앞에서부터 읽는다):
 
 | 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
 |---|---|---|---|---|
@@ -302,7 +285,7 @@ uv run --with pyarrow python scripts/download_data.py --steps dedup --out data/v
 | TallyQA | 수량 2,000 | test 3~4 | 1 | 실사진 수량 보강 |
 | CLEVR | 수량 1,000 / 공간 1,000 | val 3~4 | 유형별 1 | 기존 CLEVR은 이미지당 문항이 6.1개로 몰려 있음 |
 
-| 유형 | train (1~3단계) | + 4단계 | train (최종) | val | test |
+| 유형 | 기본 train | 1단계 보강 | train (최종) | val | test |
 |---|---|---|---|---|---|
 | count (수량) | 11,031 | 5,000 | 16,031 | 1,099 | 600 |
 | attribute (속성) | 9,914 | 6,000 | 15,914 | 1,074 | 600 |
@@ -310,33 +293,32 @@ uv run --with pyarrow python scripts/download_data.py --steps dedup --out data/v
 | ocr (문자) | 4,000 | 6,000 | 10,000 | 399 | 200 |
 | 합계 | 32,726 | 22,000 | 54,726 | 3,372 | 1,800 |
 
-- 이미지 수는 train 28,379장(1~3단계 12,704장 + 4단계 15,675장), val 1,283장, test 1,800장이다. 4단계는 문항보다 서로 다른 이미지를 늘리는 것이 목적이라 이미지당 문항 수를 1~2개로 제한했다.
-- 4단계에서 val/test와 내용 해시로 같은 사진이라 뺀 이미지가 60장이다. 추가분과 val·test 사이에 같은 이미지 id나 바이트가 같은 파일은 없다.
-- test는 1~3단계 train/val 기준으로 고르므로, 4단계 이후에 test만 다시 만들 수는 없다(스크립트가 막는다). train 단계부터 다시 실행해야 한다.
+- 이미지 수는 train 28,379장(기본 12,704장 + 보강 15,675장), val 1,283장, test 1,800장이다. 보강은 문항보다 서로 다른 이미지를 늘리는 것이 목적이라 이미지당 문항 수를 1~2개로 제한했다.
+- 보강 시 val/test와 내용 해시로 같은 사진이라 뺀 이미지가 60장이다. 추가분과 val·test 사이에 같은 이미지 id나 바이트가 같은 파일은 없다.
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
-5단계(D+용)에서 추가하는 문항:
+D+용으로 추가하는 문항:
 
 | 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
 |---|---|---|---|---|
-| GQA | 공간 8,000 (물체 이름 답 4,800 / yes·no 2,000 / 방향 1,200) | train_balanced 이미지 0~ (4단계가 쓴 이미지는 제외) | 1 | 테스트에서 공간이 8/21(38.1%)로 검증(68.0%)보다 크게 낮았다. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%라 "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다 |
-| TextVQA | 문자 6,000 | train 4~ (4단계가 쓴 이미지는 제외) | 1 | 문자 EM이 테스트 10/21(47.6%), 검증 48.6%로 계속 낮다. TextVQA train의 남은 이미지 수 때문에 공간보다 적게 잡았다 |
+| GQA | 공간 8,000 (물체 이름 답 4,800 / yes·no 2,000 / 방향 1,200) | train_balanced 이미지 0~ (기존 학습에 쓴 이미지는 제외) | 1 | 테스트에서 공간이 8/21(38.1%)로 검증(68.0%)보다 크게 낮았다. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%라 "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다 |
+| TextVQA | 문자 6,000 | train 4~ (기존 학습에 쓴 이미지는 제외) | 1 | 문자 EM이 테스트 10/21(47.6%), 검증 48.6%로 계속 낮다. TextVQA train의 남은 이미지 수 때문에 공간보다 적게 잡았다 |
 
 - 현재 검증한 D+ 구성은 train 54,726문항에 14,000문항을 더한 68,726문항이며, val 3,372문항과 test 1,800문항을 공통으로 사용한다. D 1 epoch가 54,726문항에 9시간 36분(A40)이었으므로 D+는 약 12시간으로 예상한다.
 - 정답 종류는 답이 `yes`/`no`면 yes·no, `left`/`right`/`top`/`bottom` 같은 방향어 한 단어면 방향, 나머지는 물체 이름으로 나눈다(`spatial_answer_kind`).
-- 실제 추가 수, 건너뛴 이미지 수, 사용 shard는 실행 후 `plus_stats.json`에 남는다. 4단계를 다시 실행하면 `--steps plus --overwrite`로 5단계도 다시 만들어야 한다.
+- 실제 추가 수, 건너뛴 이미지 수, 사용 shard는 실행 후 `plus_stats.json`에 남는다. 기본 학습 데이터를 다시 구성하면 D+ 파일도 함께 갱신한다.
 
 자주 쓰는 옵션:
 
 | 옵션 | 설명 |
 |---|---|
 | `--out data/vqa` | 저장 폴더 |
-| `--steps train test dedup extra plus` | 일부 단계만 실행 (예: `--steps extra --overwrite`). 순서는 항상 train → test → dedup → extra → plus. 기본은 plus를 뺀 네 단계 |
-| `--overwrite` | 기본은 이미 있는 `train/val/test.jsonl`, `train_extra.jsonl`을 덮어쓰지 않고 멈춘다. 다시 만들려면 이 옵션이나 빈 `--out` 폴더를 쓴다. `--steps extra --overwrite`는 이전 추가분을 빼고 다시 고른다 |
+| `--steps` | `train`(보강 포함), `test`, `dedup`, `plus`(D+만 추가 생성) 중 실행할 작업을 선택한다 |
+| `--overwrite` | 선택한 결과 파일이 이미 있을 때 다시 생성한다 |
 | `--cap`, `--val-cap`, `--test-cap` | 출처×유형별 최대 문항 수 (기본 4000 / 400 / 200) |
 | `--sources` | 일부 출처만 (기본: gqa vqav2 tallyqa textvqa clevr) |
-| `--*-shards` | 출처별로 train/val에 쓸 shard 수. test는 그 다음 shard를, 4단계는 test 다음 shard를 쓴다 |
+| `--*-shards` | 기본 문항을 읽을 shard 수. 평가 및 보강에 사용할 후속 shard의 시작 위치도 결정한다 |
 
 재현성: 시드(0)와 이미지 id 해시 분할을 쓰므로 **기본 인자로 빈 폴더에 실행하면 지금과 같은 데이터가 만들어진다.** 단, 다음 경우에는 달라질 수 있다.
 

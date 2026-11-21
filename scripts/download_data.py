@@ -1,13 +1,4 @@
-"""공개 VQA shard를 읽어 이미지와 train/val/test JSONL을 만든다.
-
-기본 실행 순서는 train → test → dedup → extra다. D+ 학습 데이터는 --steps plus로 생성한다.
-문항 유형과 분할 기준은 vqa_rules.py, 이미지 저장과 누수 검사는 vqa_images.py에 있다.
-출처별 shard, 결과 문항 수, 모델 입력 전처리는 README의 데이터 절을 참고한다.
-
-    uv run --with pyarrow python scripts/download_data.py
-    uv run --with pyarrow python scripts/download_data.py --split val
-    uv run --with pyarrow python scripts/download_data.py --steps plus
-"""
+"""VQA 문항 선별, 학습 보강 및 검증·테스트 이미지 중복 검사."""
 from __future__ import annotations
 
 import argparse
@@ -18,6 +9,7 @@ import random
 import sys
 from itertools import chain
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow.parquet as pq
 from filelock import FileLock
@@ -34,8 +26,7 @@ else:
 
 SEED = 0
 TYPES = ("count", "attribute", "spatial", "ocr")
-STEPS = ("train", "test", "dedup", "extra", "plus")
-DEFAULT_STEPS = ("train", "test", "dedup", "extra")   # plus는 A~D 데이터를 바꾸지 않는 별도 단계라 기본 실행에서 뺀다
+STEPS = ("train", "test", "dedup", "plus")
 
 GQA_REPO = "lmms-lab/GQA"
 VQAV2_REPO = "lmms-lab/VQAv2"
@@ -74,6 +65,24 @@ def gqa_questions_by_image(q_file: str) -> dict[str, list]:
 
 
 # ============================================================================= 1단계: train / val
+def merge_other_split_stats(out, split, stats, images):
+    """분할 하나만 생성했을 때는 다른 JSONL의 개수와 보강·중복 제거 이력도 보존한다."""
+    other = "val" if split == "train" else "train"
+    manifest = out / f"{other}.jsonl"
+    if manifest.exists():
+        other_rows = read_jsonl(manifest)
+        stats.update(collections.Counter(f"{r['source']}/{r['type']}/{other}" for r in other_rows))
+        stats["images"] = len(images.union(r["image"] for r in other_rows))
+
+        stats_path = out / "stats.json"
+        if stats_path.exists():
+            previous = json.loads(stats_path.read_text())
+            key = "train_added_by_extra" if other == "train" else "val_removed_as_train_duplicate"
+            if key in previous:
+                stats[key] = previous[key]
+    return dict(sorted(stats.items()))
+
+
 class TrainValWriter:
     def __init__(self, out: Path, cap: int, val_cap: int, rng: random.Random, splits=("train", "val")):
         self.out = out
@@ -117,27 +126,9 @@ class TrainValWriter:
         stats = {f"{s}/{t}/{sp}": n for (s, t, sp), n in sorted(self.count.items())}
         stats["images"] = len(self.saved_images)
         if len(self.rows) == 1:
-            stats = self.merge_other_split_stats(stats)
+            stats = merge_other_split_stats(self.out, next(iter(self.rows)), stats, self.saved_images)
         (self.out / "stats.json").write_text(json.dumps(stats, indent=2))
         return stats
-
-    def merge_other_split_stats(self, stats):
-        """분할 하나만 생성했을 때는 다른 JSONL의 개수와 보강·중복 제거 이력도 보존한다."""
-        other = "val" if "train" in self.rows else "train"
-        manifest = self.out / f"{other}.jsonl"
-        if manifest.exists():
-            other_rows = read_jsonl(manifest)
-            stats.update(collections.Counter(f"{r['source']}/{r['type']}/{other}" for r in other_rows))
-            stats["images"] = len(self.saved_images.union(r["image"] for r in other_rows))
-
-            stats_path = self.out / "stats.json"
-            if stats_path.exists():
-                previous = json.loads(stats_path.read_text())
-                key = "train_added_by_extra" if other == "train" else "val_removed_as_train_duplicate"
-                if key in previous:
-                    stats[key] = previous[key]
-        return dict(sorted(stats.items()))
-
 
 def train_gqa(w: TrainValWriter, a):
     """프로젝트 분할은 val_balanced → train, testdev → val. 이미지당 유형별 최대 2문항."""
@@ -343,9 +334,9 @@ TEST_SOURCES = {"gqa": test_gqa, "vqav2": test_vqav2, "tallyqa": test_tallyqa,
                 "textvqa": test_textvqa, "clevr": test_clevr}
 
 
-def build_test(out: Path, a, hasher: ImageHasher):
+def build_test(out: Path, a, hasher: ImageHasher, train_file="train.jsonl"):
     print("\n#### 2단계: test", flush=True)
-    splits = {name: read_jsonl(out / f"{name}.jsonl") for name in ("train", "val")}
+    splits = {"train": read_jsonl(out / train_file), "val": read_jsonl(out / "val.jsonl")}
     used_ids = image_ids_by_source(splits)
     print("train/val 이미지 해시 계산 중...", flush=True)
     index = image_index(chain(splits["train"], splits["val"]), hasher, a.max_distance)
@@ -360,10 +351,10 @@ def build_test(out: Path, a, hasher: ImageHasher):
 
 
 # ============================================================================= 3단계: val 중복 제거
-def dedup_val(out: Path, a, hasher: ImageHasher):
+def dedup_val(out: Path, a, hasher: ImageHasher, train_file="train.jsonl"):
     """val 중 train과 같은 사진을 쓰는 문항을 뺀다. 여러 번 실행해도 결과가 같다."""
     print("\n#### 3단계: val 중복 제거", flush=True)
-    train, val = read_jsonl(out / "train.jsonl"), read_jsonl(out / "val.jsonl")
+    train, val = read_jsonl(out / train_file), read_jsonl(out / "val.jsonl")
     train_index = image_index(train, hasher, a.max_distance)
     duplicate_images = {p for p in sorted({r["image"] for r in val}) if train_index.is_duplicate(hasher(p))}
 
@@ -386,7 +377,7 @@ def dedup_val(out: Path, a, hasher: ImageHasher):
     stats_path.write_text(json.dumps(dict(sorted(stats.items())), indent=2))
 
 
-# ============================================================================= 4단계: train 추가
+# ============================================================================= 1단계: train 보강
 # 출처×유형별 추가 문항 수. 정확도가 낮은 유형(공간, 문자)과 실사진 출처에 더 많이 배정했다.
 EXTRA_CAPS = {
     ("gqa", "attribute"): 3000, ("gqa", "spatial"): 4000,
@@ -463,9 +454,9 @@ class ExtraWriter:
         return True
 
 
-# 추가 문항은 1~3단계가 쓰지 않은 shard에서만 고른다. 정해진 순서로 shard를 읽다가 목표 수를 채우면 멈춘다.
+# 추가 문항은 기본 문항과 평가 분할이 쓰지 않은 shard에서만 고른다. 정해진 순서로 shard를 읽다가 목표 수를 채우면 멈춘다.
 def extra_gqa(w: ExtraWriter, a):
-    """GQA train_balanced (1~3단계는 val_balanced·testdev만 사용)."""
+    """GQA train_balanced (기본 문항과 평가 분할은 val_balanced·testdev만 사용)."""
     by_image = gqa_questions_by_image("train_balanced_instructions/train-00000-of-00001.parquet")
     for i in range(21):
         if w.full("gqa"):
@@ -559,12 +550,10 @@ def augmentation_exclusions(splits, hasher, max_distance):
 
 def build_extra(out: Path, a, hasher: ImageHasher):
     """새 이미지의 문항을 train.jsonl에 추가한다. 추가분은 train_extra.jsonl에도 따로 남긴다. val/test는 바꾸지 않는다."""
-    print("\n#### 4단계: train 추가", flush=True)
+    print("\n#### 1단계: train 보강", flush=True)
     splits = {s: read_jsonl(out / f"{s}.jsonl") for s in ("train", "val", "test")}
-    # 다시 실행할 때는 이전에 추가한 문항을 빼고 1단계 결과에서 새로 고른다.
+    # 임시 폴더의 기본 학습 문항에 새 문항을 한 번만 더한다.
     extra_path = out / "train_extra.jsonl"
-    previous = {r["id"] for r in read_jsonl(extra_path)} if extra_path.exists() else set()
-    splits["train"] = [r for r in splits["train"] if r["id"] not in previous]
     base_count = len(splits["train"])
     used_ids, index = augmentation_exclusions(splits, hasher, a.max_distance)
 
@@ -602,7 +591,7 @@ def build_extra(out: Path, a, hasher: ImageHasher):
     stats_path.write_text(json.dumps(dict(sorted(all_stats.items())), indent=2))
 
 
-# ============================================================================= 5단계: 최종 모델(D+)용 train 보강
+# ============================================================================= D+ 학습: 최종 모델(D+)용 train 보강
 # 테스트에서 반복된 약점(실사 공간 관계, OCR)만 보강한다. 학습 시간(D 1 epoch 약 9.6시간, 1만 문항당 약 1.75시간)과
 # TextVQA train의 남은 이미지 수를 고려한 양이다.
 PLUS_CAPS = {("gqa", "spatial"): 8000, ("textvqa", "ocr"): 6000}
@@ -614,15 +603,17 @@ PLUS_OUTPUTS = ("train_plus.jsonl", "train_plus_added.jsonl", "plus_stats.json")
 
 
 def build_plus(out: Path, a, hasher: ImageHasher):
-    """1~4단계 결과(train/val/test)에 없는 새 이미지에서 문항을 골라 train_plus.jsonl을 만든다. 기존 jsonl은 바꾸지 않는다."""
-    print("\n#### 5단계: D+용 train 보강 (train_plus.jsonl)", flush=True)
+    """기존 학습·평가 데이터(train/val/test)에 없는 새 이미지에서 문항을 골라 train_plus.jsonl을 만든다. 기존 jsonl은 바꾸지 않는다."""
+    print("\n#### D+ 학습: D+용 train 보강 (train_plus.jsonl)", flush=True)
     assert sum(PLUS_SPATIAL_KINDS.values()) == PLUS_CAPS[("gqa", "spatial")]
     splits = {s: read_jsonl(out / f"{s}.jsonl") for s in ("train", "val", "test")}
     used_ids, index = augmentation_exclusions(splits, hasher, a.max_distance)
 
-    w = ExtraWriter(out, used_ids, index, random.Random(SEED), caps=PLUS_CAPS, per_image=PLUS_PER_IMAGE,
-                    kind_caps={("gqa", "spatial"): PLUS_SPATIAL_KINDS})
-    for name in sorted({s for s, _ in PLUS_CAPS}):
+    caps = {key: n for key, n in PLUS_CAPS.items() if key[0] in a.sources}
+    kinds = PLUS_SPATIAL_KINDS if "gqa" in a.sources else {}
+    w = ExtraWriter(out, used_ids, index, random.Random(SEED), caps=caps, per_image=PLUS_PER_IMAGE,
+                    kind_caps={("gqa", "spatial"): kinds})
+    for name in sorted({s for s, _ in caps}):
         print(f"== {name}", flush=True)
         EXTRA_SOURCES[name](w, a)
 
@@ -634,9 +625,9 @@ def build_plus(out: Path, a, hasher: ImageHasher):
     train = splits["train"] + w.rows
     write_jsonl(out / "train_plus.jsonl", train)
     write_jsonl(out / "train_plus_added.jsonl", w.rows)
-    stats = {f"{s}/{t}": w.count[(s, t)] for (s, t) in sorted(PLUS_CAPS)}
+    stats = {f"{s}/{t}": w.count[(s, t)] for (s, t) in sorted(caps)}
     stats.update({
-        "gqa/spatial_by_answer_kind": {k: w.kind_count[("gqa", "spatial", k)] for k in PLUS_SPATIAL_KINDS},
+        "gqa/spatial_by_answer_kind": {k: w.kind_count[("gqa", "spatial", k)] for k in kinds},
         "total": len(w.rows),
         "images": len({r["image"] for r in w.rows}),
         "train_before": len(splits["train"]),
@@ -648,99 +639,166 @@ def build_plus(out: Path, a, hasher: ImageHasher):
     })
     (out / "plus_stats.json").write_text(json.dumps(stats, indent=2))
     print(json.dumps(stats, indent=2))
-    short = {k: (w.count[k], n) for k, n in PLUS_CAPS.items() if w.count[k] < n}
+    short = {k: (w.count[k], n) for k, n in caps.items() if w.count[k] < n}
     short.update({("gqa", "spatial", k): (w.kind_count[("gqa", "spatial", k)], n)
-                  for k, n in PLUS_SPATIAL_KINDS.items() if w.kind_count[("gqa", "spatial", k)] < n})
+                  for k, n in kinds.items() if w.kind_count[("gqa", "spatial", k)] < n})
     if short:
         print("목표에 못 미친 항목 (추가 수, 목표):", short)
 
 
 # ============================================================================= main
-def parse_args():
+def parse_args(split=None):
     ap = argparse.ArgumentParser(description="VQA train/val/test 데이터 다운로드·정리")
     ap.add_argument("--out", default="data/vqa")
-    mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--split", choices=("train", "val"), help="1단계의 지정된 분할만 다운로드·저장")
-    mode.add_argument("--steps", nargs="+", choices=STEPS, default=list(DEFAULT_STEPS),
-                    help="실행할 단계 (항상 train → test → dedup → extra → plus 순서로 실행. plus는 직접 지정해야 실행)")
+    if split is None:
+        mode = ap.add_mutually_exclusive_group()
+        mode.add_argument("--split", choices=("train", "val"), help="1단계에서 지정한 분할만 저장")
+        mode.add_argument("--steps", nargs="+", choices=STEPS, default=STEPS,
+                          help="실행할 단계. 기본 순서는 train(보강 포함), test, dedup")
+    else:
+        ap.description = f"VQA {split} 분할 다운로드"
+        ap.set_defaults(split=split, steps=(), cap=0, val_cap=0, gqa_image_shards=0,
+                        textvqa_train_shards=0, textvqa_val_shards=0)
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 결과 jsonl을 덮어쓴다")
     ap.add_argument("--sources", nargs="+", choices=list(TRAIN_SOURCES), default=list(TRAIN_SOURCES))
-    ap.add_argument("--cap", type=int, default=4000, help="train: 출처×유형별 최대 문항 수")
+    if split != "val":
+        ap.add_argument("--cap", type=int, default=4000, help="train: 출처×유형별 최대 문항 수")
     ap.add_argument("--val-cap", type=int, default=400, help="val: 출처×유형별 최대 문항 수")
-    ap.add_argument("--test-cap", type=int, default=200, help="test: 출처×유형별 최대 문항 수")
+    if split != "val":
+        ap.add_argument("--test-cap", type=int, default=200, help="test: 출처×유형별 최대 문항 수")
     ap.add_argument("--val-ratio", type=float, default=0.1, help="자체 분할 출처의 val 비율")
-    ap.add_argument("--max-distance", type=int, default=4, help="dHash 해밍 거리 이하면 같은 사진으로 판단")
+    if split != "val":
+        ap.add_argument("--max-distance", type=int, default=4, help="dHash 해밍 거리 이하면 같은 사진으로 판단")
     # train/val에 쓰는 shard 수. test는 그 다음 shard를 쓴다.
-    ap.add_argument("--gqa-image-shards", type=int, default=3)      # 각 ~0.48 GB
+    if split != "val":
+        ap.add_argument("--gqa-image-shards", type=int, default=3)      # 각 ~0.48 GB
     ap.add_argument("--vqav2-shards", type=int, default=10)         # 각 ~0.10 GB (test: +2개)
     ap.add_argument("--tallyqa-shards", type=int, default=2)        # 각 ~0.46 GB (test: +1개)
-    ap.add_argument("--textvqa-train-shards", type=int, default=4)  # 각 ~0.30 GB
+    if split != "val":
+        ap.add_argument("--textvqa-train-shards", type=int, default=4)  # 각 ~0.30 GB
     ap.add_argument("--textvqa-val-shards", type=int, default=1)    # 각 ~0.31 GB (test: +1개)
     ap.add_argument("--clevr-shards", type=int, default=2)          # 각 ~0.02 GB (test: +1개)
     return ap.parse_args()
 
 
+def publish_training(work, out, manifests, reports):
+    """완성된 분할이 참조하는 이미지와 결과 파일만 공개한다."""
+    paths = {row["image"] for name in manifests for row in read_jsonl(work / name)}
+    for rel in paths:
+        target = out / rel
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (work / rel).replace(target)
+    for name in [*manifests, *reports, "stats.json"]:
+        (work / name).replace(out / name)
+
+
+def include_existing_holdouts(work, out, names):
+    """개별 실행에서 보존할 검증·테스트 이미지도 보강 후보에서 제외한다."""
+    for name in names:
+        manifest = out / name
+        if not manifest.exists():
+            continue
+        rows = read_jsonl(work / name)
+        seen = {r["image"] for r in rows}
+        for row in read_jsonl(manifest):
+            rel = row["image"]
+            if rel in seen:
+                continue
+            image = work / rel
+            if not image.exists():
+                image.parent.mkdir(parents=True, exist_ok=True)
+                image.hardlink_to(out / rel)
+            rows.append(row)
+            seen.add(rel)
+        write_jsonl(work / name, rows)
+
+
+def build_training(out, args):
+    """검증·테스트 사진을 먼저 확보한 뒤 기본 문항과 보강 문항을 함께 저장한다."""
+    train_only = args.split == "train"
+    save_test = not train_only and "test" in args.steps
+    with TemporaryDirectory(dir=out) as directory:
+        work = Path(directory)
+        build_train_val(work, args)
+        hasher = ImageHasher(work)
+        build_test(work, args, hasher)
+
+        protected = []
+        if train_only:
+            protected.append("val.jsonl")
+        if not save_test:
+            protected.append("test.jsonl")
+        include_existing_holdouts(work, out, protected)
+        dedup_val(work, args, hasher)
+        build_extra(work, args, hasher)
+        manifests = ["train.jsonl", "train_extra.jsonl"]
+        reports = ["extra_stats.json"]
+        build_plus(work, args, hasher)
+        manifests.extend(("train_plus.jsonl", "train_plus_added.jsonl"))
+        reports.append("plus_stats.json")
+        if train_only:
+            stats = json.loads((work / "stats.json").read_text())
+            stats = {key: n for key, n in stats.items()
+                     if not key.endswith("/val") and key != "val_removed_as_train_duplicate"}
+            train_images = {r["image"] for r in read_jsonl(work / "train.jsonl")}
+            stats["images"] = len(train_images)
+            stats = merge_other_split_stats(out, "train", stats, train_images)
+            (work / "stats.json").write_text(json.dumps(dict(sorted(stats.items())), indent=2))
+        else:
+            manifests.append("val.jsonl")
+        if save_test:
+            manifests.append("test.jsonl")
+            reports.append("test_stats.json")
+        publish_training(work, out, manifests, reports)
+
+
 def check_step_files(out, a):
-    """선택한 단계의 입력 파일과 덮어쓰기 조건을 확인한다."""
-
-    # 오래 걸리는 다운로드 전에, 기존 결과를 실수로 덮어쓰지 않는지 먼저 확인한다.
-    if a.split:
-        targets = [f"{a.split}.jsonl"]
-    else:
-        outputs = {"train": ("train.jsonl", "val.jsonl"), "test": ("test.jsonl",),
-                   "dedup": (), "extra": ("train_extra.jsonl",), "plus": PLUS_OUTPUTS}
-        targets = [filename for step in a.steps for filename in outputs[step]]
-    if not a.overwrite:
-        existing = [str(out / f) for f in targets if (out / f).exists()]
-        if existing:
-            sys.exit(f"이미 있는 파일: {', '.join(existing)}\n"
-                     f"새로 만들려면 빈 폴더를 --out으로 주거나 --overwrite를 붙이세요.")
-    if a.split:
+    targets = []
+    if a.split == "val":
+        targets.append("val.jsonl")
+    elif a.split == "train" or "train" in a.steps:
+        targets.extend(("train.jsonl", "train_extra.jsonl", "extra_stats.json"))
+        if not a.split:
+            targets.append("val.jsonl")
+    if not a.split and "test" in a.steps:
+        targets.extend(("test.jsonl", "test_stats.json"))
+    if a.split == "train" or (not a.split and ("train" in a.steps or "plus" in a.steps)):
+        targets.extend(PLUS_OUTPUTS)
+    existing = [str(out / name) for name in targets if (out / name).exists()]
+    if existing and not a.overwrite:
+        sys.exit(f"이미 있는 파일: {', '.join(existing)}\n빈 --out 폴더를 사용하거나 --overwrite를 지정하세요.")
+    if a.split or "train" in a.steps:
         return
-    for f in (["train.jsonl", "val.jsonl"] if "train" not in a.steps else []) + \
-             (["test.jsonl"] if "extra" in a.steps and "test" not in a.steps else []):
-        if not (out / f).exists():
-            sys.exit(f"{out / f}가 없습니다. 앞 단계를 먼저 실행하세요.")
-    # plus는 4단계까지 끝난 train/val/test 위에 쌓는다. 앞 단계를 다시 만들면 plus도 다시 실행해야 한다.
+    required = ["train.jsonl", "val.jsonl"]
     if "plus" in a.steps:
-        made_by = {"train.jsonl": "train", "val.jsonl": "train", "test.jsonl": "test", "train_extra.jsonl": "extra"}
-        missing = [str(out / f) for f, step in made_by.items() if step not in a.steps and not (out / f).exists()]
-        if missing:
-            sys.exit(f"plus 단계에 필요한 파일이 없습니다: {', '.join(missing)}. 1~4단계를 먼저 실행하세요.")
-    elif any(s in a.steps for s in DEFAULT_STEPS) and (out / "train_plus.jsonl").exists():
-        print("주의: 앞 단계 결과가 바뀌면 기존 train_plus.jsonl과 맞지 않습니다. "
-              "--steps plus --overwrite로 다시 만드세요.", flush=True)
-    # test는 1단계 train/val 기준으로 고른다. 4단계로 늘어난 train.jsonl로 다시 고르면 결과가 달라진다.
-    if "test" in a.steps and "train" not in a.steps and (out / "train_extra.jsonl").exists():
-        sys.exit("train.jsonl에 4단계 추가분이 들어 있어 test만 다시 만들 수 없습니다. train 단계부터 다시 실행하세요.")
+        required.append("train_extra.jsonl")
+        if "test" not in a.steps:
+            required.append("test.jsonl")
+    for name in required:
+        if not (out / name).exists():
+            sys.exit(f"{out / name}가 없습니다. 앞 단계를 먼저 실행하세요.")
 
 
-def main():
-    args = parse_args()
+def main(split=None):
+    args = parse_args(split)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    # 같은 폴더로 분할을 동시에 내려받아도 공통 통계와 JSONL이 서로 어긋나지 않게 한다.
     with FileLock(out / ".download.lock"):
         check_step_files(out, args)
-        if args.split:
-            build_train_val(out, args, splits=(args.split,))
-            print("분할 간 이미지 중복 검사는 train과 val을 모두 받은 뒤 --steps dedup으로 실행하세요.")
-            return
-        run_steps(out, args)
-
-
-def run_steps(out, args):
-    hasher = ImageHasher(out)
-    if "train" in args.steps:
-        build_train_val(out, args)
-    if "test" in args.steps:
-        build_test(out, args, hasher)
-    if "dedup" in args.steps:
-        dedup_val(out, args, hasher)
-    if "extra" in args.steps:
-        build_extra(out, args, hasher)
-    if "plus" in args.steps:
-        build_plus(out, args, hasher)
+        if args.split == "val":
+            build_train_val(out, args, splits=("val",))
+        elif args.split == "train" or "train" in args.steps:
+            build_training(out, args)
+        else:
+            hasher = ImageHasher(out)
+            train_file = "train_plus.jsonl" if (out / "train_plus.jsonl").exists() else "train.jsonl"
+            if "test" in args.steps:
+                build_test(out, args, hasher, train_file=train_file)
+            if "dedup" in args.steps:
+                dedup_val(out, args, hasher, train_file=train_file)
+            if "plus" in args.steps:
+                build_plus(out, args, hasher)
     print("\n완료:", out)
 
 
