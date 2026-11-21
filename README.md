@@ -246,7 +246,9 @@ vlm_project/
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-**1단계 `train`** 안에서 평가용 사진을 먼저 정하고, 기본 train과 중복된 val 사진을 제거한 뒤, val/test 사진의 ID와 dHash를 기준으로 보강 문항을 선별한다. `train.jsonl`에는 기본 문항과 보강 문항이 함께 들어간다. `train_extra.jsonl`과 `extra_stats.json`에는 기존 보강 내역을 기록한다.
+각 Hugging Face 저장소의 리더는 `scripts/vqa_sources/` 아래에 있다. `gqa.py`, `vqav2.py`, `tallyqa.py`, `textvqa.py`, `clevr.py`가 각각 원본 필드, shard, 분할 및 최종 학습 목표(`TRAIN_TARGETS`)를 정의한다. 데이터 다운로드 명령 하나로 최종 문항까지 수집한다. 검증·테스트 이미지를 먼저 확보한 뒤 같은 이미지 ID와 유사 이미지 해시를 검사하면서 목표를 채운다.
+
+학습 코드는 통합 `data/vqa/train.jsonl`을 읽는다. 동시에 `data/vqa/by_source/<출처>/{train,val,test}.jsonl`에 해당 출처의 행을 같은 순서로 저장한다. 이미지 경로는 통합 파일과 동일하게 `data/vqa/` 기준이다. 개별 분할을 실행하면 요청한 분할 파일만 갱신한다.
 
 | 실행 명령 (아래 파일명 앞에 `uv run --with pyarrow python scripts/`를 붙인다) | 결과 |
 |---|---|
@@ -266,23 +268,16 @@ uv run --with pyarrow python scripts/download_data.py
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
 | CLEVR | count, attribute, spatial | `question_type`으로 분류 | val shard 0~1, 이미지 해시 9:1 | val shard 2 |
 
-1단계에서 보강하는 문항 (출처×유형별 목표 수를 채울 때까지 shard를 앞에서부터 읽는다):
+기본 설정에서 출처별로 생성하는 최종 train 문항 수는 다음과 같다.
 
-| 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
-|---|---|---|---|---|
-| GQA | 속성 3,000 / 공간 4,000 | train_balanced 이미지 0~1 | 유형별 1 | 공간 정확도가 가장 낮음 |
-| VQAv2 | 속성 3,000 / 수량 2,000 | validation 12~25 | 유형별 1 | 실사진 속성 정확도가 가장 낮음 |
-| TextVQA | 문자 6,000 | train 4~7 | 2 | 문자 EM이 가장 낮음 |
-| TallyQA | 수량 2,000 | test 3~4 | 1 | 실사진 수량 보강 |
-| CLEVR | 수량 1,000 / 공간 1,000 | val 3~4 | 유형별 1 | 기존 CLEVR은 이미지당 문항이 6.1개로 몰려 있음 |
-
-| 유형 | 기본 train | 1단계 보강 | train (최종) | val | test |
-|---|---|---|---|---|---|
-| count (수량) | 11,031 | 5,000 | 16,031 | 1,099 | 600 |
-| attribute (속성) | 9,914 | 6,000 | 15,914 | 1,074 | 600 |
-| spatial (공간) | 7,781 | 5,000 | 12,781 | 800 | 400 |
-| ocr (문자) | 4,000 | 6,000 | 10,000 | 399 | 200 |
-| 합계 | 32,726 | 22,000 | 54,726 | 3,372 | 1,800 |
+| 출처 | 수량 | 속성 | 공간 | 문자 | 합계 |
+|---|---:|---:|---:|---:|---:|
+| GQA | 0 | 7,000 | 8,000 | 0 | 15,000 |
+| VQAv2 | 5,031 | 5,712 | 0 | 0 | 10,743 |
+| TallyQA | 6,000 | 0 | 0 | 0 | 6,000 |
+| TextVQA | 0 | 0 | 0 | 10,000 | 10,000 |
+| CLEVR | 5,000 | 3,202 | 4,781 | 0 | 12,983 |
+| 합계 | 16,031 | 15,914 | 12,781 | 10,000 | 54,726 |
 
 - 이미지 수는 train 28,379장(기본 12,704장 + 보강 15,675장), val 1,283장, test 1,800장이다. 보강은 문항보다 서로 다른 이미지를 늘리는 것이 목적이라 이미지당 문항 수를 1~2개로 제한했다.
 - 보강 시 val/test와 내용 해시로 같은 사진이라 뺀 이미지가 60장이다. 추가분과 val·test 사이에 같은 이미지 id나 바이트가 같은 파일은 없다.
@@ -296,8 +291,8 @@ uv run --with pyarrow python scripts/download_data.py
 | `--out data/vqa` | 저장 폴더 |
 | `--steps` | `train`(보강 포함), `test`, `dedup` 중 실행할 작업을 선택한다 |
 | `--overwrite` | 선택한 결과 파일이 이미 있을 때 다시 생성한다 |
-| `--cap`, `--val-cap`, `--test-cap` | 출처×유형별 최대 문항 수 (기본 4000 / 400 / 200) |
-| `--sources` | 일부 출처만 (기본: gqa vqav2 tallyqa textvqa clevr) |
+| `--cap`, `--val-cap`, `--test-cap` | 최종 학습 목표에 적용할 선택적 상한 / 검증 상한(기본 400) / 테스트 상한(기본 200) |
+| `--sources` | 특정 출처만 생성한다. 예를 들어 `--sources gqa --out data/gqa_only`는 GQA만 읽는다 |
 | `--*-shards` | 기본 문항을 읽을 shard 수. 평가 및 보강에 사용할 후속 shard의 시작 위치도 결정한다 |
 
 재현성: 시드(0)와 이미지 id 해시 분할을 쓰므로 **기본 인자로 빈 폴더에 실행하면 지금과 같은 데이터가 만들어진다.** 단, 다음 경우에는 달라질 수 있다.
