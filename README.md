@@ -126,16 +126,16 @@ uv run hf download Qwen/Qwen3-4B
 
 ### 1-2. 데이터 생성
 
-데이터(`data/vqa/`, 약 5GB)는 git에 없다. 스크립트 한 줄로 만들며, 기본 인자로 빈 폴더에 실행하면 모두 같은 데이터가 나온다. 자세한 내용은 [4절](#4-데이터)에 있다.
+데이터(`data/vqa/`)는 git에 없다. 스크립트 한 줄로 만들며, 기본 인자로 빈 폴더에 실행하면 모두 같은 데이터가 나온다. 자세한 내용은 [4절](#4-데이터)에 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
 ```
 
-위 명령은 D+용 `train_plus.jsonl`도 생성한다. 기존 D용 데이터가 이미 준비된 폴더에서는 아래 명령으로 추가 14,000문항만 구성할 수 있다.
+위 명령은 D+용 `train_plus.jsonl`도 생성한다. 기존 D용 데이터가 이미 준비된 폴더에서는 아래 명령으로 추가 20,000문항만 구성할 수 있다.
 
 ```bash
-uv run --with pyarrow python scripts/download_data.py --steps plus
+uv run --with pyarrow python scripts/download_data.py --steps plus --overwrite
 ```
 
 ### 1-3. 실험 실행
@@ -249,7 +249,7 @@ vlm_project/
 
 프로젝트 루트에서 통합 명령을 실행하면 기존 실험의 학습 54,726문항(기본 32,726 + 보강 22,000), 검증 3,372문항, 테스트 1,800문항을 구성한다. 기본 출력 폴더는 `data/vqa/`다.
 
-이 브랜치는 학습 데이터를 생성할 때 D+용 `train_plus.jsonl`도 저장한다. 기존 학습 54,726문항에 GQA 공간 8,000문항과 TextVQA OCR 6,000문항을 더한 목표는 **68,726문항**이다. 검증과 테스트는 D와 공유한다. 기존 54,726문항과 평가 파일이 있으면 `--steps plus`로 D+만 만들 수 있다.
+이 브랜치는 학습 데이터를 생성할 때 D+용 `train_plus.jsonl`도 저장한다. 기존 학습 54,726문항에 GQA 개방형 8,000문항, TextVQA OCR 8,000문항, 정답이 5 이상인 수량 4,000문항을 더해 **74,726문항**을 구성한다. 검증과 테스트는 D와 공유한다. 기존 54,726문항과 평가 파일이 있으면 `--steps plus`로 D+만 만들 수 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
@@ -293,16 +293,22 @@ uv run --with pyarrow python scripts/download_data.py
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
-D+용으로 추가하는 문항:
+D+는 새 이미지 한 장에 한 문항을 배정한다. 실제 선별 행은 [압축 JSONL](data/manifests/train_plus_added.jsonl.gz)에 보관한다.
 
-| 출처 | 추가 문항 | 사용 shard | 이미지당 문항 | 이유 |
-|---|---|---|---|---|
-| GQA | 공간 8,000 (물체 이름 답 4,800 / yes·no 2,000 / 방향 1,200) | train_balanced 이미지 0~ (기존 학습에 쓴 이미지는 제외) | 1 | 테스트에서 공간이 8/21(38.1%)로 검증(68.0%)보다 크게 낮았다. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%라 "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다 |
-| TextVQA | 문자 6,000 | train 4~ (기존 학습에 쓴 이미지는 제외) | 1 | 문자 EM이 테스트 10/21(47.6%), 검증 48.6%로 계속 낮다. TextVQA train의 남은 이미지 수 때문에 공간보다 적게 잡았다 |
+| 원본 학습 분할 | 추가 문항 | 선별 조건 |
+|---|---:|---|
+| GQA train_balanced | 8,000 | 구조가 `query`인 개방형 공간 5,000개와 속성 3,000개. yes/no 답 제외 |
+| TextVQA train | 8,000 | 응답자의 최빈 정답을 사용하고 unknown과 unanswerable 제외 |
+| VQAv2 train | 2,000 | COCO train2014에서 셀 수 있는 대상의 개수를 묻는 질문으로, 정답에 응답자 5명 이상이 동의 |
+| TallyQA train | 2,000 | 공식 train 주석 중 같은 COCO train2014 컬렉션의 계수 질문 |
 
-- 현재 검증한 D+ 구성은 train 54,726문항에 14,000문항을 더한 68,726문항이며, val 3,372문항과 test 1,800문항을 공통으로 사용한다. D 1 epoch가 54,726문항에 9시간 36분(A40)이었으므로 D+는 약 12시간으로 예상한다.
-- 정답 종류는 답이 `yes`/`no`면 yes·no, `left`/`right`/`top`/`bottom` 같은 방향어 한 단어면 방향, 나머지는 물체 이름으로 나눈다(`spatial_answer_kind`).
-- 실제 추가 수, 건너뛴 이미지 수, 사용 shard는 실행 후 `plus_stats.json`에 남는다. 기본 학습 데이터를 다시 구성하면 D+ 파일도 함께 갱신한다.
+수량 문항은 5~9개 2,800문항과 10~30개 1,200문항이다. 개수 질문은 `How many` 다음의 대상 명사와 질문 표현을 검사해 가격·측정값·수용 인원 질문을 거른다. 수량 두 출처는 COCO 이미지 ID를 함께 관리한다. 공식 주석과 선별 사진은 `--count-cache` 폴더에 캐시한다. [VQAv2 원본](https://visualqa.org/download.html) · [TallyQA 원본](https://github.com/manoja328/TallyQA_dataset)
+
+저장된 이미지로 검사를 다시 실행하려면 다음 명령을 사용한다. 결과에는 기존 train과 val·test 사이에서 발견된 유사 후보도 따로 집계한다.
+
+```bash
+uv run --with pyarrow python scripts/audit_dplus.py --report data/vqa/dplus_audit.json
+```
 
 자주 쓰는 옵션:
 
@@ -336,7 +342,7 @@ JSONL 한 줄의 형식:
 
 **모델 입력 전처리.** [VQADataset](src/data/dataset.py)은 JSONL의 상대 경로로 이미지를 열고 RGB로 변환한다. [VQAPreprocessor](src/data/preprocess.py)는 D 설정에서 SigLIP2 processor로 이미지를 512×512로 변환·정규화하고, 질문을 토큰화해 이미지 자리 1,024개를 확보한다. 학습 시 정답과 EOS를 붙이고 해당 구간만 손실에 포함한다. [VQACollator](src/data/collator.py)는 배치 내 텍스트를 패딩하고 이미지 텐서를 쌓는다.
 
-**누수 검사 범위.** test 생성은 같은 출처의 train/val 이미지 ID를 제외하고, 모든 출처의 train/val 및 이미 채택한 test 사진과 dHash를 비교한다. 보강 단계는 세 분할의 이미지 ID와 val/test의 dHash를 검사한다. 기본 해밍 거리 기준은 4 이하다. 별도 실사 대조에서는 신규 D+ 14,000문항과 val/test 사이에 같은 장면이 발견되지 않았지만, 기존 train에는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. 이 대조 결과와 스크립트가 자동으로 제거하는 범위를 구분해 기록한다.
+**D+ 누수 검사 범위.** 새 후보는 기존 train·val·test 및 먼저 채택한 추가 사진 전체와 비교한다. 동일 경로와 문항 ID를 제외하고 64비트 dHash 거리 ≤4, pHash 거리 ≤6, 또는 두 거리 모두 ≤10인 사진도 제외한다. val·test에는 pHash ≤8 또는 두 거리 모두 ≤12의 추가 기준을 적용한다. 검증 단계에서 저장된 JPEG를 다시 열어 파일 SHA-256과 RGB 픽셀 SHA-256까지 비교한다. 기존 54,726문항에 대한 이전 육안 대조에서는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. [검증 결과](data/manifests/dplus_audit.json)
 
 ## 5. 평가 방법
 

@@ -1,0 +1,65 @@
+{
+  "total": 20000,
+  "images": 20000,
+  "train_before": 54726,
+  "train_plus_total": 74726,
+  "added_by_source_type": {
+    "gqa/attribute": 3000,
+    "gqa/spatial": 5000,
+    "textvqa/ocr": 8000,
+    "vqav2/count": 2000,
+    "tallyqa/count": 2000
+  },
+  "fingerprints_rejected": {
+    "gqa": 5175,
+    "textvqa": 84,
+    "vqav2": 164,
+    "tallyqa": 249
+  },
+  "shards": {
+    "gqa": [
+      "train_balanced_instructions/train-00000-of-00001.parquet",
+      "train_balanced_images/train-00000-of-00021.parquet",
+      "train_balanced_images/train-00001-of-00021.parquet",
+      "train_balanced_images/train-00002-of-00021.parquet",
+      "train_balanced_images/train-00003-of-00021.parquet",
+      "train_balanced_images/train-00004-of-00021.parquet"
+    ],
+    "textvqa": [
+      "data/train-00000-of-00020.parquet",
+      "data/train-00001-of-00020.parquet",
+      "data/train-00002-of-00020.parquet",
+      "data/train-00003-of-00020.parquet",
+      "data/train-00004-of-00020.parquet",
+      "data/train-00005-of-00020.parquet",
+      "data/train-00006-of-00020.parquet",
+      "data/train-00007-of-00020.parquet",
+      "data/train-00008-of-00020.parquet",
+      "data/train-00009-of-00020.parquet",
+      "data/train-00010-of-00020.parquet",
+      "data/train-00011-of-00020.parquet",
+      "data/train-00012-of-00020.parquet",
+      "data/train-00013-of-00020.parquet"
+    ]
+  },
+  "hf_revisions": {
+    "gqa": [
+      "lmms-lab/GQA",
+      "a6e72d6e1b912da88af8b2f9eba05d5ea8ec2dd8"
+    ],
+    "textvqa": [
+      "lmms-lab/textvqa",
+      "9c0699cd19768ac5ab97568f6b3cbac4c0062884"
+    ]
+  },
+  "count_annotation_sha256": {
+    "v2_Questions_Train_mscoco.zip": "05a64b6e2582d06d7585f5429674a9a33851878be1bff9f8668cdcf792df611e",
+    "v2_Annotations_Train_mscoco.zip": "fb101bcefe91422c543c2bb6d70af11eb3119d0ff745ae283d09acdf66250853",
+    "tallyqa.zip": "e805199fa25c91d2f9df964920c6c36ce8d6cb941c970176f38a92f971bab5ea"
+  },
+  "base_sha256": {
+    "train": "92d697839afac984d53af0cdf45928c0cb47f1975eddf639bde00f087d3c3062",
+    "val": "d6c08ac6aab1e9e2055604bcacbcaa76a07341453144b44bfa83c67a047f9819",
+    "test": "0025da9fa13dde8ee766b29798a6508ae7b46929f02a1a5397301b6f032cf706"
+  }
+}

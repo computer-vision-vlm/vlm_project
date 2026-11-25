@@ -4,7 +4,6 @@ from .hub import img_bytes, rules
 
 REPO_ID = "lmms-lab/textvqa"
 TRAIN_TARGETS = {"ocr": 10000}
-DPLUS_TARGETS = {"ocr": 16000}
 
 
 def read_train_val(writer, args):

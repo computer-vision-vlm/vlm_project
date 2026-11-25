@@ -16,7 +16,7 @@ language_model:
     - Answer in the same language as the question.
     - Preserve the original spelling when quoting text.
 data:
-  # D+: D와 학습 데이터만 다르다. 5단계(plus)로 만든 train_plus.jsonl = train.jsonl + 실사 공간 8,000 + OCR 6,000
+  # D+: D와 학습 데이터만 다르다. 5단계(plus)로 만든 train_plus.jsonl = train.jsonl + 개방형 GQA 8,000 + OCR 8,000 + 수량 4,000
   train_path: data/vqa/train_plus.jsonl
   val_path: data/vqa/val.jsonl          # A~D와 같은 검증 세트 (바꾸지 않는다)
   batch_size: 2          # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4

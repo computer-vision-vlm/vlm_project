@@ -278,14 +278,6 @@ class TrainingPoolWriter:
         return True
 
 
-def augmentation_exclusions(splits, hasher, max_distance):
-    """보강 후보를 검사할 때 ID는 세 분할에서, 내용 해시는 val/test에서 가져온다."""
-    print("val/test 이미지 해시 계산 중...", flush=True)
-    used_ids = image_ids_by_source(splits)
-    index = image_index(chain(splits["val"], splits["test"]), hasher, max_distance)
-    return used_ids, index
-
-
 def finish_training_split(out, args, hasher):
     """평가 이미지를 예약한 뒤 출처별 최종 목표까지 학습 문항을 채운다."""
     splits = {name: read_jsonl(out / f"{name}.jsonl") for name in ("train", "val", "test")}
@@ -315,61 +307,24 @@ def finish_training_split(out, args, hasher):
 
 
 # ============================================================================= D+ 학습: 최종 모델(D+)용 train 보강
-# 테스트에서 반복된 약점(실사 공간 관계, OCR)만 보강한다. 학습 시간(D 1 epoch 약 9.6시간, 1만 문항당 약 1.75시간)과
-# TextVQA train의 남은 이미지 수를 고려한 양이다.
-PLUS_PER_IMAGE = {"gqa": 1, "textvqa": 1}
-# GQA 공간 문항의 정답 종류별 상한. 기존 GQA 공간 문항은 yes/no 36%, 방향 양자택일 17%로
-# "X 왼쪽에 무엇이 있나"처럼 대상을 찾아 이름을 답하는 문항이 적었다.
-PLUS_SPATIAL_KINDS = {"object": 4800, "yesno": 2000, "direction": 1200}   # 60% / 25% / 15%
 PLUS_OUTPUTS = ("train_plus.jsonl", "train_plus_added.jsonl", "plus_stats.json")
 
 
-def build_plus(out: Path, a, hasher: ImageHasher):
-    """기존 학습·평가 데이터(train/val/test)에 없는 새 이미지에서 문항을 골라 train_plus.jsonl을 만든다. 기존 jsonl은 바꾸지 않는다."""
-    print("\n#### D+ 학습: D+용 train 보강 (train_plus.jsonl)", flush=True)
+def build_plus(out, args):
+    if __package__:
+        from .dplus import build
+    else:
+        from dplus import build
     splits = {s: read_jsonl(out / f"{s}.jsonl") for s in ("train", "val", "test")}
-    used_ids, index = augmentation_exclusions(splits, hasher, a.max_distance)
-
-    caps = {(source, typ): min(n, a.cap) if a.cap is not None else n
-            for source in a.sources for typ, n in getattr(SOURCES[source], "DPLUS_TARGETS", {}).items()}
-    kinds = PLUS_SPATIAL_KINDS if "gqa" in a.sources else {}
-    w = TrainingPoolWriter(out, used_ids, index, random.Random(SEED), caps=caps, per_image=PLUS_PER_IMAGE,
-                    kind_caps={("gqa", "spatial"): kinds})
-    w.count.update((row["source"], row["type"]) for row in splits["train"])
-    for name in sorted({s for s, _ in caps}):
-        if w.full(name):
-            continue
-        print(f"== {name}", flush=True)
-        SOURCES[name].read_training_pool(w, a)
-
-    # id가 기존 train과 겹치면 같은 문항을 두 번 넣은 것이므로 멈춘다 (새 이미지만 쓰므로 정상이면 0개).
-    overlap = {r["id"] for r in splits["train"]} & {r["id"] for r in w.rows}
-    if overlap:
-        sys.exit(f"기존 train과 id가 겹치는 문항 {len(overlap)}개: {sorted(overlap)[:5]}")
-
-    train = splits["train"] + w.rows
-    write_jsonl(out / "train_plus.jsonl", train)
-    write_jsonl(out / "train_plus_added.jsonl", w.rows)
-    added = collections.Counter((r["source"], r["type"]) for r in w.rows)
-    stats = {f"{s}/{t}": added[(s, t)] for (s, t) in sorted(caps)}
-    stats.update({
-        "gqa/spatial_by_answer_kind": {k: w.kind_count[("gqa", "spatial", k)] for k in kinds},
-        "total": len(w.rows),
-        "images": len({r["image"] for r in w.rows}),
-        "train_before": len(splits["train"]),
-        "train_plus_total": len(train),
-        "train_plus_by_source_type": dict(sorted(collections.Counter(
-            f"{r['source']}/{r['type']}" for r in train).items())),
-        "skipped": dict(w.skipped),
-        "shards": dict(w.shards),
-    })
-    (out / "plus_stats.json").write_text(json.dumps(stats, indent=2))
-    print(json.dumps(stats, indent=2))
-    short = {k: (w.count[k], n) for k, n in caps.items() if w.count[k] < n}
-    short.update({("gqa", "spatial", k): (w.kind_count[("gqa", "spatial", k)], n)
-                  for k, n in kinds.items() if a.cap is None and w.kind_count[("gqa", "spatial", k)] < n})
-    if short:
-        print("목표에 못 미친 항목 (추가 수, 목표):", short)
+    added, stats = build(out, args, splits)
+    with TemporaryDirectory(dir=out) as tmp:
+        work = Path(tmp)
+        write_jsonl(work / "train_plus_added.jsonl", added)
+        write_jsonl(work / "train_plus.jsonl", splits["train"] + added)
+        (work / "plus_stats.json").write_text(json.dumps(stats, indent=2) + "\n")
+        for name in PLUS_OUTPUTS:
+            (work / name).replace(out / name)
+    print(json.dumps(stats, indent=2), flush=True)
 
 
 # ============================================================================= main
@@ -385,6 +340,8 @@ def parse_args(split=None):
         ap.description = f"VQA {split} 분할 다운로드"
         ap.set_defaults(split=split, steps=(), cap=None, val_cap=0, gqa_image_shards=0,
                         textvqa_train_shards=0, textvqa_val_shards=0)
+    ap.add_argument("--count-cache", type=Path, default=Path.home() / ".cache/vqa-count-train",
+                    help="TallyQA/VQAv2 공식 train 주석과 COCO 사진 캐시")
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 결과 jsonl을 덮어쓴다")
     ap.add_argument("--sources", nargs="+", choices=list(SOURCES), default=list(SOURCES))
     if split != "val":
@@ -463,7 +420,7 @@ def build_training(out, args):
         finish_training_split(work, args, hasher)
         manifests = ["train.jsonl"]
         reports = []
-        build_plus(work, args, hasher)
+        build_plus(work, args)
         manifests.extend(("train_plus.jsonl", "train_plus_added.jsonl"))
         reports.append("plus_stats.json")
         if train_only:
@@ -556,7 +513,7 @@ def main(split=None):
                 dedup_val(out, args, hasher, train_file=train_file)
                 names.append("val.jsonl")
             if "plus" in args.steps:
-                build_plus(out, args, hasher)
+                build_plus(out, args)
                 names.append("train_plus.jsonl")
         write_source_manifests(out, names)
     print("\n완료:", out)

@@ -6,7 +6,6 @@ from .hub import img_bytes, rules
 
 REPO_ID = "lmms-lab/GQA"
 TRAIN_TARGETS = {"attribute": 7000, "spatial": 8000}
-DPLUS_TARGETS = {"spatial": 16000}
 
 
 def gqa_questions_by_image(q_file: str) -> dict[str, list]:
