@@ -148,7 +148,7 @@ uv run --with pyarrow python scripts/download_data.py --steps plus --overwrite
 | 2 | `notebooks/03_b_alignment.ipynb` | Projector 학습 → 저장 → 검증 평가 → Hub 업로드 |
 | 3 | `notebooks/03_c_lora.ipynb` | B Projector 고정, LoRA 학습 → 저장 → 평가 → 업로드 |
 | 3 | `notebooks/03_d_joint.ipynb` | B Projector에서 시작해 Projector와 LoRA 함께 학습 → 저장 → 평가 → 업로드 |
-| 4 | `notebooks/03_d_joint.ipynb` (D+) | 같은 노트북에서 `CONFIG_FILE = "d_plus.yaml"`로 바꿔 실행. 데이터만 `train_plus.jsonl`로 바뀐다 |
+| 4 | `notebooks/03_d_plus.ipynb` | D와 같은 과정을 `d_plus.yaml`로 실행. 데이터만 `train_plus.jsonl`로 바뀌고, 학습 전에 모든 이미지 파일이 있는지 확인한다 |
 
 Qwen3-4B 학습은 A40(48GB)에서 batch 2로 했다(최대 할당 메모리 24.6GB). 로컬(Apple Silicon 등)에서는 전체 학습이 어렵다. 설정의 모델 이름을 `Qwen/Qwen3-0.6B`, dtype을 `float32`로 바꾸고 샘플 몇 개로 동작만 확인한다.
 
@@ -161,7 +161,7 @@ uv run python -m ipykernel install --user --name vlm
 ```
 
 ```bash
-mkdir -p runs logs && for nb in 03_a_baseline 03_b_alignment 03_c_lora 03_d_joint; do uv run --with papermill papermill notebooks/$nb.ipynb runs/$nb.ipynb -k vlm --log-output > logs/$nb.log 2>&1 || break; done
+mkdir -p runs logs && for nb in 03_a_baseline 03_b_alignment 03_c_lora 03_d_joint 03_d_plus; do uv run --with papermill papermill notebooks/$nb.ipynb runs/$nb.ipynb -k vlm --log-output > logs/$nb.log 2>&1 || break; done
 ```
 
 - 진행 상황은 `tail -c 400 logs/03_b_alignment.log`로 본다. 진행 표시줄이 한 줄을 덮어쓰므로 `tail -n`보다 이 방식이 읽기 편하다.
@@ -208,7 +208,8 @@ vlm_project/
 │   ├── a_baseline.yaml        # 실험 A: 모델 이름, dtype, 시스템 프롬프트, 생성 길이
 │   ├── b_alignment.yaml       # 실험 B: + 데이터 경로, optimizer, scheduler, early stopping, Hub 저장소
 │   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
-│   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+│   ├── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+│   └── d_plus.yaml            # 실험 D+: D와 같고 train 경로·출력 폴더·저장소만 다름
 ├── scripts/
 │   ├── download_data.py       # 출처별 다운로드 및 단계 실행
 │   ├── vqa_rules.py           # 문항 유형, 대표 정답, 이미지 ID 기반 분할
@@ -238,7 +239,8 @@ vlm_project/
 │   ├── 03_a_baseline.ipynb        # 실험 A
 │   ├── 03_b_alignment.ipynb       # 실험 B
 │   ├── 03_c_lora.ipynb            # 실험 C
-│   └── 03_d_joint.ipynb           # 실험 D
+│   ├── 03_d_joint.ipynb           # 실험 D
+│   └── 03_d_plus.ipynb            # 실험 D+ (D + 보강 데이터)
 ├── data/vqa/                      # (git 제외) 1-2의 스크립트로 생성
 └── outputs/                       # (git 제외) 노트북이 저장하는 실험 결과
 ```
