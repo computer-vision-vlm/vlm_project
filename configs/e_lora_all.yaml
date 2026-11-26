@@ -1,0 +1,52 @@
+seed: 0
+vision_encoder:
+  name: google/siglip2-so400m-patch16-512   # 512px, 이미지 토큰 1,024개
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-4B
+  dtype: bfloat16
+  max_new_tokens: 32
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase when it gives the complete answer.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question, except when quoting text from the image.
+    - When asked to read text, transcribe all the requested words in their original spelling and order. If the question specifies a location, read only the text at that location.
+data:
+  # E: D+ 가중치에서 이어 학습. scripts/make_e_split.py가 train_plus.jsonl에서 30,000문항을 뽑는다
+  # (5 이상 실사진 수량 문항은 600개로 제한, 나머지는 출처×유형 비율대로)
+  train_path: data/vqa/train_e.jsonl
+  val_path: data/vqa/val.jsonl          # A~D+와 같은 검증 세트
+  batch_size: 2
+  num_workers: 4
+optimizer:
+  lr: 0.00005            # C·D·D+와 동일
+  weight_decay: 0.0
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 1
+  max_grad_norm: 1.0
+  patience: 1
+  min_delta: 0.001
+# E: D+의 Projector·LoRA adapter에서 시작한다. adapter는 LLM에 합친(merge) 뒤 새 LoRA를 붙인다
+init_from: outputs/d_plus
+lora:
+  task_type: CAUSAL_LM
+  r: 16                  # 모든 선형층, r=16 → LoRA 33,030,144개 + Projector 9,507,840개
+  lora_alpha: 32         # alpha/r = 2 (C·D·D+와 같은 배율)
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+  bias: none
+output_dir: outputs/e_lora_all
+hub_repo: vlm-e-lora-all # 업로드할 HF 저장소 이름

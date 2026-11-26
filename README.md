@@ -149,6 +149,7 @@ uv run --with pyarrow python scripts/download_data.py --steps plus --overwrite
 | 3 | `notebooks/03_c_lora.ipynb` | B Projector 고정, LoRA 학습 → 저장 → 평가 → 업로드 |
 | 3 | `notebooks/03_d_joint.ipynb` | B Projector에서 시작해 Projector와 LoRA 함께 학습 → 저장 → 평가 → 업로드 |
 | 4 | `notebooks/03_d_plus.ipynb` | D와 같은 과정을 `d_plus.yaml`로 실행. 데이터만 `train_plus.jsonl`로 바뀌고, 학습 전에 모든 이미지 파일이 있는지 확인한다 |
+| 5 | `notebooks/03_e_lora_all.ipynb` | D+ 결과(`outputs/d_plus`)에서 이어 학습. D+ adapter를 LLM에 합친 뒤 모든 선형층 LoRA(r 16)를 붙여 Projector와 함께 학습한다. 먼저 `scripts/make_e_split.py`로 `train_e.jsonl`을 만든다 |
 
 Qwen3-4B 학습은 A40(48GB)에서 batch 2로 했다(최대 할당 메모리 24.6GB). 로컬(Apple Silicon 등)에서는 전체 학습이 어렵다. 설정의 모델 이름을 `Qwen/Qwen3-0.6B`, dtype을 `float32`로 바꾸고 샘플 몇 개로 동작만 확인한다.
 
@@ -192,9 +193,11 @@ LLM과 비전 인코더 원본 가중치는 저장하지 않는다. 마지막 �
 | C | B 가중치 로드 후 고정 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 2,949,120 | `configs/c_lora.yaml` | `outputs/c_lora` / `vlm-c-lora` |
 | D | B 가중치에서 시작해 함께 학습 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_joint.yaml` | `outputs/d_joint` / `vlm-d-joint` |
 | D+ | D와 동일 (데이터만 `train_plus.jsonl`) | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_plus.yaml` | `outputs/d_plus` / `vlm-d-plus` |
+| E | D+ Projector에서 이어 학습 (D+ adapter는 LLM에 병합) | 모든 선형층 7종 / r 16 / alpha 32 | 5e-5 / 1 | 42,537,984 | `configs/e_lora_all.yaml` | `outputs/e_lora_all` / `vlm-e-lora-all` |
 
 - **비교 설계:** A→B는 Projector 정렬의 효과, B→C는 LoRA의 효과를 본다. C와 D는 lr, epoch, LoRA 설정, 데이터가 같고 Projector 학습 여부만 다르므로, C→D는 Projector 추가 학습의 효과다.
 - **D+ (최종 제출 모델):** A~D는 같은 train으로 비교하고, D+만 실사 공간·OCR 문항을 보강한 train으로 학습한다. D와 데이터 외 조건(B Projector 시작점, lr, epoch, LoRA, val)이 같으므로 D→D+는 데이터 보강의 효과다. A~D 비교표에는 넣지 않고 따로 보고한다.
+- **E (최종 모델 후보):** D+ 검증과 실사진 150문항 테스트에서 오답의 절반이 공간·관계 추론이어서, LLM 쪽 학습 범위를 q·v에서 모든 선형층(q, k, v, o, gate, up, down)으로 넓힌다. D+ 가중치에서 이어 학습하므로 새 이미지는 받지 않고 `train_plus.jsonl`에서 30,000문항을 다시 뽑는다. 이때 D+에서 생긴 큰 수 쏠림(정답 0~4를 5 이상으로 답함)을 줄이려고 정답이 5 이상인 실사진 수량 문항은 600개(실사진 수량의 12.7%, val은 11.4%)로 제한한다. LoRA 범위와 데이터 구성이 함께 바뀌므로 개별 효과 비교가 아니라 최종 모델 후보로 보고한다. 추론할 때는 원본 LLM에 `base_adapter/`(D+ adapter)를 합친 뒤 E adapter를 적용한다.
 - **C·D의 lr과 epoch:** B가 epoch 3에서 과적합됐다(train loss는 내려가고 val loss는 올라감). LoRA는 Projector보다 학습 데이터를 더 빨리 외울 수 있으므로, C·D는 B의 절반 lr로 1 epoch만 학습한다.
 - **모든 실험 공통:** batch 2, AdamW(weight decay 0), warmup 5% + cosine 스케줄, gradient clipping 1.0, seed 0. early stopping은 patience 1, min_delta 0.001이다. 생성은 greedy(`do_sample=False`, `num_beams=1`), `max_new_tokens` 32, 왼쪽 패딩, thinking 끔이다.
 - **설정 파일 규칙:** `vision_encoder`와 `language_model` 절은 A~D 모두 같아야 한다. C·D 노트북은 B의 `projector.pt`에 저장된 설정과 비교해 다르면 멈춘다.
@@ -209,11 +212,13 @@ vlm_project/
 │   ├── b_alignment.yaml       # 실험 B: + 데이터 경로, optimizer, scheduler, early stopping, Hub 저장소
 │   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
 │   ├── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
-│   └── d_plus.yaml            # 실험 D+: D와 같고 train 경로·출력 폴더·저장소만 다름
+│   ├── d_plus.yaml            # 실험 D+: D와 같고 train 경로·출력 폴더·저장소만 다름
+│   └── e_lora_all.yaml        # 실험 E: D+에서 이어 학습, 모든 선형층 LoRA r 16
 ├── scripts/
 │   ├── download_data.py       # 출처별 다운로드 및 단계 실행
 │   ├── vqa_rules.py           # 문항 유형, 대표 정답, 이미지 ID 기반 분할
-│   └── vqa_images.py          # JPEG 저장, 이미지 ID와 dHash 검사
+│   ├── vqa_images.py          # JPEG 저장, 이미지 ID와 dHash 검사
+│   └── make_e_split.py        # 실험 E용 train_e.jsonl (train_plus에서 30,000문항)
 ├── src/
 │   ├── data/
 │   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
@@ -240,7 +245,8 @@ vlm_project/
 │   ├── 03_b_alignment.ipynb       # 실험 B
 │   ├── 03_c_lora.ipynb            # 실험 C
 │   ├── 03_d_joint.ipynb           # 실험 D
-│   └── 03_d_plus.ipynb            # 실험 D+ (D + 보강 데이터)
+│   ├── 03_d_plus.ipynb            # 실험 D+ (D + 보강 데이터)
+│   └── 03_e_lora_all.ipynb        # 실험 E (D+에서 이어 학습, 모든 선형층 LoRA)
 ├── data/vqa/                      # (git 제외) 1-2의 스크립트로 생성
 └── outputs/                       # (git 제외) 노트북이 저장하는 실험 결과
 ```
@@ -310,6 +316,12 @@ D+는 새 이미지 한 장에 한 문항을 배정한다. 실제 선별 행은 
 
 ```bash
 uv run --with pyarrow python scripts/audit_dplus.py --report data/vqa/dplus_audit.json
+```
+
+실험 E는 새로 내려받지 않고 `train_plus.jsonl`에서 30,000문항을 뽑아 `train_e.jsonl`과 `train_e_stats.json`을 만든다. seed가 같으면 결과가 같다(sha256 `4f0cdad4…`).
+
+```bash
+python scripts/make_e_split.py
 ```
 
 자주 쓰는 옵션:
