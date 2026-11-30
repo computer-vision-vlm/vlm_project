@@ -20,6 +20,8 @@ data:
   val_path: data/vqa/val.jsonl
   batch_size: 1         # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4
   num_workers: 0         # Pod vCPU 수 이하 (vCPU 4개면 3)
+  max_train_samples: 8
+  max_val_samples: 4
 optimizer:
   lr: 0.00005            # C·D: 이전 C의 과적합을 보고 B의 절반으로
   weight_decay: 0.0
