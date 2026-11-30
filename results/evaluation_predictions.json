@@ -1,0 +1,178 @@
+[
+  {
+    "mode": "A",
+    "index": 0,
+    "image": "images/clevr/CLEVR_val_000000.png",
+    "question": "Are there any other things that are the same shape as the big metallic object?",
+    "answer": "no",
+    "prediction": "</think>\n\nNo.",
+    "normalized_answer": "no",
+    "normalized_prediction": "no",
+    "exact_match": true
+  },
+  {
+    "mode": "A",
+    "index": 1,
+    "image": "images/clevr/CLEVR_val_000001.png",
+    "question": "The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?",
+    "answer": "cyan",
+    "prediction": "</think>\n\nThe other small shiny thing that is the same shape as the tiny yellow",
+    "normalized_answer": "cyan",
+    "normalized_prediction": "the other small shiny thing that is the same shape as the tiny yellow",
+    "exact_match": false
+  },
+  {
+    "mode": "A",
+    "index": 2,
+    "image": "images/clevr/CLEVR_val_000002.png",
+    "question": "There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?",
+    "answer": "metal",
+    "prediction": "</think>\n\n</think>\n\n</think>\n\n</think>\n\nThe text is a mix of various languages",
+    "normalized_answer": "metal",
+    "normalized_prediction": "the text is a mix of various languages",
+    "exact_match": false
+  },
+  {
+    "mode": "A",
+    "index": 3,
+    "image": "images/clevr/CLEVR_val_000003.png",
+    "question": "Do the small shiny object and the matte cylinder have the same color?",
+    "answer": "yes",
+    "prediction": "False",
+    "normalized_answer": "yes",
+    "normalized_prediction": "false",
+    "exact_match": false
+  },
+  {
+    "mode": "B",
+    "index": 0,
+    "image": "images/clevr/CLEVR_val_000000.png",
+    "question": "Are there any other things that are the same shape as the big metallic object?",
+    "answer": "no",
+    "prediction": "Please, I need to find the word that is the most likely to be the",
+    "normalized_answer": "no",
+    "normalized_prediction": "please, i need to find the word that is the most likely to be the",
+    "exact_match": false
+  },
+  {
+    "mode": "B",
+    "index": 1,
+    "image": "images/clevr/CLEVR_val_000001.png",
+    "question": "The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?",
+    "answer": "cyan",
+    "prediction": "Okay, I am, I need to find the word that is the most commonly",
+    "normalized_answer": "cyan",
+    "normalized_prediction": "okay, i am, i need to find the word that is the most commonly",
+    "exact_match": false
+  },
+  {
+    "mode": "B",
+    "index": 2,
+    "image": "images/clevr/CLEVR_val_000002.png",
+    "question": "There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?",
+    "answer": "metal",
+    "prediction": "Surely, the correct answer is: \"more information\" \n\nThe answer is",
+    "normalized_answer": "metal",
+    "normalized_prediction": "surely, the correct answer is: \"more information\" the answer is",
+    "exact_match": false
+  },
+  {
+    "mode": "B",
+    "index": 3,
+    "image": "images/clevr/CLEVR_val_000003.png",
+    "question": "Do the small shiny object and the matte cylinder have the same color?",
+    "answer": "yes",
+    "prediction": "Surely, the more, the more, the more, the more, the",
+    "normalized_answer": "yes",
+    "normalized_prediction": "surely, the more, the more, the more, the more, the",
+    "exact_match": false
+  },
+  {
+    "mode": "C",
+    "index": 0,
+    "image": "images/clevr/CLEVR_val_000000.png",
+    "question": "Are there any other things that are the same shape as the big metallic object?",
+    "answer": "no",
+    "prediction": "Please, I need to find the word that is the most likely to be the",
+    "normalized_answer": "no",
+    "normalized_prediction": "please, i need to find the word that is the most likely to be the",
+    "exact_match": false
+  },
+  {
+    "mode": "C",
+    "index": 1,
+    "image": "images/clevr/CLEVR_val_000001.png",
+    "question": "The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?",
+    "answer": "cyan",
+    "prediction": "I need to find the word that is the most common in the sentence \"The",
+    "normalized_answer": "cyan",
+    "normalized_prediction": "i need to find the word that is the most common in the sentence \"the",
+    "exact_match": false
+  },
+  {
+    "mode": "C",
+    "index": 2,
+    "image": "images/clevr/CLEVR_val_000002.png",
+    "question": "There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?",
+    "answer": "metal",
+    "prediction": "I need to find the word that is the most important to the sentence \"The",
+    "normalized_answer": "metal",
+    "normalized_prediction": "i need to find the word that is the most important to the sentence \"the",
+    "exact_match": false
+  },
+  {
+    "mode": "C",
+    "index": 3,
+    "image": "images/clevr/CLEVR_val_000003.png",
+    "question": "Do the small shiny object and the matte cylinder have the same color?",
+    "answer": "yes",
+    "prediction": "I need to find the number of the number of the number of the number of",
+    "normalized_answer": "yes",
+    "normalized_prediction": "i need to find the number of the number of the number of the number of",
+    "exact_match": false
+  },
+  {
+    "mode": "D",
+    "index": 0,
+    "image": "images/clevr/CLEVR_val_000000.png",
+    "question": "Are there any other things that are the same shape as the big metallic object?",
+    "answer": "no",
+    "prediction": "The question is asking about the use of the word \"nonetheless\" in the",
+    "normalized_answer": "no",
+    "normalized_prediction": "the question is asking about the use of the word \"nonetheless\" in the",
+    "exact_match": false
+  },
+  {
+    "mode": "D",
+    "index": 1,
+    "image": "images/clevr/CLEVR_val_000001.png",
+    "question": "The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?",
+    "answer": "cyan",
+    "prediction": "The question is asking for the most accurate answer. Please provide the answer in Chinese",
+    "normalized_answer": "cyan",
+    "normalized_prediction": "the question is asking for the most accurate answer. please provide the answer in chinese",
+    "exact_match": false
+  },
+  {
+    "mode": "D",
+    "index": 2,
+    "image": "images/clevr/CLEVR_val_000002.png",
+    "question": "There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?",
+    "answer": "metal",
+    "prediction": "The question is asking for the most accurate answer. Please provide the answer in Chinese",
+    "normalized_answer": "metal",
+    "normalized_prediction": "the question is asking for the most accurate answer. please provide the answer in chinese",
+    "exact_match": false
+  },
+  {
+    "mode": "D",
+    "index": 3,
+    "image": "images/clevr/CLEVR_val_000003.png",
+    "question": "Do the small shiny object and the matte cylinder have the same color?",
+    "answer": "yes",
+    "prediction": "The question is asking about the use of the word \"notebook\" in the",
+    "normalized_answer": "yes",
+    "normalized_prediction": "the question is asking about the use of the word \"notebook\" in the",
+    "exact_match": false
+  }
+]

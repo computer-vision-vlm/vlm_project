@@ -1,0 +1,31 @@
+﻿mode,index,image,question,answer,prediction,normalized_answer,normalized_prediction,exact_match
+A,0,images/clevr/CLEVR_val_000000.png,Are there any other things that are the same shape as the big metallic object?,no,"</think>
+
+No.",no,no,True
+A,1,images/clevr/CLEVR_val_000001.png,The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?,cyan,"</think>
+
+The other small shiny thing that is the same shape as the tiny yellow",cyan,the other small shiny thing that is the same shape as the tiny yellow,False
+A,2,images/clevr/CLEVR_val_000002.png,There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?,metal,"</think>
+
+</think>
+
+</think>
+
+</think>
+
+The text is a mix of various languages",metal,the text is a mix of various languages,False
+A,3,images/clevr/CLEVR_val_000003.png,Do the small shiny object and the matte cylinder have the same color?,yes,False,yes,false,False
+B,0,images/clevr/CLEVR_val_000000.png,Are there any other things that are the same shape as the big metallic object?,no,"Please, I need to find the word that is the most likely to be the",no,"please, i need to find the word that is the most likely to be the",False
+B,1,images/clevr/CLEVR_val_000001.png,The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?,cyan,"Okay, I am, I need to find the word that is the most commonly",cyan,"okay, i am, i need to find the word that is the most commonly",False
+B,2,images/clevr/CLEVR_val_000002.png,There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?,metal,"Surely, the correct answer is: ""more information"" 
+
+The answer is",metal,"surely, the correct answer is: ""more information"" the answer is",False
+B,3,images/clevr/CLEVR_val_000003.png,Do the small shiny object and the matte cylinder have the same color?,yes,"Surely, the more, the more, the more, the more, the",yes,"surely, the more, the more, the more, the more, the",False
+C,0,images/clevr/CLEVR_val_000000.png,Are there any other things that are the same shape as the big metallic object?,no,"Please, I need to find the word that is the most likely to be the",no,"please, i need to find the word that is the most likely to be the",False
+C,1,images/clevr/CLEVR_val_000001.png,The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?,cyan,"I need to find the word that is the most common in the sentence ""The",cyan,"i need to find the word that is the most common in the sentence ""the",False
+C,2,images/clevr/CLEVR_val_000002.png,There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?,metal,"I need to find the word that is the most important to the sentence ""The",metal,"i need to find the word that is the most important to the sentence ""the",False
+C,3,images/clevr/CLEVR_val_000003.png,Do the small shiny object and the matte cylinder have the same color?,yes,I need to find the number of the number of the number of the number of,yes,i need to find the number of the number of the number of the number of,False
+D,0,images/clevr/CLEVR_val_000000.png,Are there any other things that are the same shape as the big metallic object?,no,"The question is asking about the use of the word ""nonetheless"" in the",no,"the question is asking about the use of the word ""nonetheless"" in the",False
+D,1,images/clevr/CLEVR_val_000001.png,The other small shiny thing that is the same shape as the tiny yellow shiny object is what color?,cyan,The question is asking for the most accurate answer. Please provide the answer in Chinese,cyan,the question is asking for the most accurate answer. please provide the answer in chinese,False
+D,2,images/clevr/CLEVR_val_000002.png,There is a yellow thing to the right of the rubber thing on the left side of the gray rubber cylinder; what is its material?,metal,The question is asking for the most accurate answer. Please provide the answer in Chinese,metal,the question is asking for the most accurate answer. please provide the answer in chinese,False
+D,3,images/clevr/CLEVR_val_000003.png,Do the small shiny object and the matte cylinder have the same color?,yes,"The question is asking about the use of the word ""notebook"" in the",yes,"the question is asking about the use of the word ""notebook"" in the",False

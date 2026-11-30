@@ -1,0 +1,30 @@
+[
+  {
+    "mode": "A",
+    "samples": 4,
+    "answer_tokens": 8,
+    "validation_token_nll": 14.43679,
+    "teacher_forced_token_accuracy": 0.25
+  },
+  {
+    "mode": "B",
+    "samples": 4,
+    "answer_tokens": 8,
+    "validation_token_nll": 15.85145,
+    "teacher_forced_token_accuracy": 0.0
+  },
+  {
+    "mode": "C",
+    "samples": 4,
+    "answer_tokens": 8,
+    "validation_token_nll": 14.89216,
+    "teacher_forced_token_accuracy": 0.0
+  },
+  {
+    "mode": "D",
+    "samples": 4,
+    "answer_tokens": 8,
+    "validation_token_nll": 13.36652,
+    "teacher_forced_token_accuracy": 0.0
+  }
+]

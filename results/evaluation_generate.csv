@@ -1,0 +1,5 @@
+﻿mode,samples,vqa_exact_match_accuracy,correct_answers,max_new_tokens
+A,4,0.25,1,16
+B,4,0.0,0,16
+C,4,0.0,0,16
+D,4,0.0,0,16

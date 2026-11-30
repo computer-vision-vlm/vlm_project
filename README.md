@@ -184,41 +184,70 @@ LLM과 비전 인코더 원본 가중치는 저장하지 않는다. 마지막 �
 
 ```
 vlm_project/
+├── README.md
+├── README_TRAINING.md           # 모델 변경 및 학습 실험 가이드
+├── pyproject.toml
+├── uv.lock
+│
 ├── configs/
-│   ├── a_baseline.yaml        # 실험 A: 모델 이름, dtype, 시스템 프롬프트, 생성 길이
-│   ├── b_alignment.yaml       # 실험 B: + 데이터 경로, optimizer, scheduler, early stopping, Hub 저장소
-│   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
-│   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+│   ├── a_baseline.yaml         # 원본 A 설정
+│   ├── b_alignment.yaml        # 원본 B 설정
+│   ├── c_lora.yaml             # 원본 C 설정
+│   ├── d_joint.yaml            # 원본 D 설정
+│   └── experiments/            # 모델 조합별 독립 설정
+│       ├── siglip2_base224_qwen3_17b/
+│       │   ├── a.yaml
+│       │   ├── b.yaml
+│       │   ├── c.yaml
+│       │   └── d.yaml
+│       └── smoke/
+│           ├── b.yaml
+│           ├── c.yaml
+│           └── d.yaml
+│
 ├── scripts/
-│   └── download_data.py       # HF Hub에서 데이터 수집 → train/val/test JSONL 생성
+│   ├── download_data.py        # VQA 데이터 수집·가공
+│   └── aggregate_result.py     # 실험 결과 자동 탐색·통합
+│
 ├── src/
 │   ├── data/
-│   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
-│   │   ├── dataset.py         # VQADataset: JSONL 한 줄 → 샘플
-│   │   ├── collator.py        # VQACollator: 샘플 목록 → 배치 (패딩 방향 지정)
-│   │   └── postprocess.py     # 생성 결과에서 </think> 뒤 최종 답변만 분리
+│   │   ├── preprocess.py
+│   │   ├── dataset.py
+│   │   ├── collator.py
+│   │   └── postprocess.py
 │   ├── models/
-│   │   ├── vision_encoder.py  # SigLIP2 비전 타워 (동결)
-│   │   ├── projector.py       # 2층 MLP (학습)
-│   │   ├── language_model.py  # Qwen3 (동결, LoRA는 노트북에서 부착)
-│   │   └── vlm.py             # 세 모듈 결합, 이미지 자리에 임베딩 병합
+│   │   ├── vision_encoder.py
+│   │   ├── projector.py
+│   │   ├── language_model.py
+│   │   └── vlm.py
 │   ├── engine/
-│   │   ├── trainer.py         # 학습 루프: 토큰 가중 loss, early stopping, best epoch 복원
-│   │   └── predictor.py       # 배치 생성과 채점
-│   ├── metrics.py             # 정규화, 유형별 지표 (Accuracy, MAE, EM, CER)
-│   ├── run_info.py            # 보고서용 실험 기록, 검증 결과 저장
-│   └── utils.py               # get_device (cuda → mps → cpu)
+│   │   ├── trainer.py
+│   │   └── predictor.py
+│   ├── metrics.py
+│   ├── run_info.py
+│   └── utils.py
+│
 ├── notebooks/
-│   ├── 00_preprocess.ipynb        # 전처리 단계별 확인 (프롬프트, 자리 확장, 정답 토큰)
-│   ├── 01_vision_encoder.ipynb    # 인코더 출력 모양, 동결 확인
-│   ├── 02_language_model.ipynb    # 텍스트 전용 생성 (초기 버전, 참고용)
-│   ├── 03_vlm.ipynb               # 전처리 → DataLoader → VLM 생성 확인
-│   ├── 03_a_baseline.ipynb        # 실험 A
-│   ├── 03_b_alignment.ipynb       # 실험 B
-│   ├── 03_c_lora.ipynb            # 실험 C
-│   └── 03_d_joint.ipynb           # 실험 D
-├── data/vqa/                      # (git 제외) 1-2의 스크립트로 생성
-└── outputs/                       # (git 제외) 노트북이 저장하는 실험 결과
+│   ├── 00_preprocess.ipynb
+│   ├── 01_vision_encoder.ipynb
+│   ├── 02_language_model.ipynb
+│   ├── 03_vlm.ipynb
+│   │
+│   ├── 03_a_baseline.ipynb     # 팀 원본 A
+│   ├── 03_b_alignment.ipynb    # 팀 원본 B
+│   ├── 03_c_lora.ipynb         # 팀 원본 C
+│   ├── 03_d_joint.ipynb        # 팀 원본 D
+│   │
+│   ├── 03_a_baseline_local.ipynb
+│   ├── 03_b_alignment_local.ipynb
+│   ├── 03_c_lora_local.ipynb
+│   ├── 03_d_joint_local.ipynb
+│   └── checkpoint_reload_smoke.ipynb
+│
+├── data/vqa/                   # 학습 데이터, Git 제외 권장
+├── outputs/                    # 학습 실행 산출물
+├── checkpoints/                # 기존 체크포인트
+└── results/                    # 평가 및 통합 결과
 ```
 
 `main.py`는 IDE가 만든 기본 파일로, 프로젝트에서 쓰지 않는다.
@@ -840,3 +869,11 @@ processor   = AutoImageProcessor(name)         → 입력 해상도 자동 리�
 
 - 검증셋은 best epoch 선택과 실험 비교에 썼기 때문에, 최종 성능은 학습·선택에 쓰지 않은 test셋으로 보고한다.
 - 검증셋 3,372문항이면 정확도 60% 근처에서 95% 신뢰구간이 약 ±1.7%p다. 문자 유형(399문항)은 약 ±4.8%p라, 실험 간 차이가 작을 때는 같은 문항에서 한쪽만 맞힌 개수로 비교한다.
+
+### 모델 변경 및 추가 실험
+
+기존 모델의 버전 변경, 다른 계열의 Vision Encoder 및 LLM 적용, 실험별 YAML 설정 복사, A·B·C·D 학습 순서, 체크포인트 관리와 결과 통합 방법은 [학습 및 모델 비교 가이드](README_TRAINING.md)를 참고한다.
+
+본 저장소에는 팀 원본 학습 Notebook과 별도로 경량 모델 학습 사례 및 자동 결과 집계 도구가 포함되어 있다.
+
+학습 결과는 `outputs/`에 저장되며, `scripts/aggregate_result.py --all`을 사용하면 평가 결과를 탐색하여 `results/experiments/`에 CSV 및 JSON 형식으로 통합할 수 있다.

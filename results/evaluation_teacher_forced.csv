@@ -1,0 +1,5 @@
+mode,samples,answer_tokens,validation_token_nll,teacher_forced_token_accuracy
+A,4,8,14.43679,0.25
+B,4,8,15.85145,0.0
+C,4,8,14.89216,0.0
+D,4,8,13.36652,0.0

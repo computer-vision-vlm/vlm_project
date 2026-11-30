@@ -1,0 +1,30 @@
+[
+  {
+    "mode": "A",
+    "samples": 4,
+    "vqa_exact_match_accuracy": 0.25,
+    "correct_answers": 1,
+    "max_new_tokens": 16
+  },
+  {
+    "mode": "B",
+    "samples": 4,
+    "vqa_exact_match_accuracy": 0.0,
+    "correct_answers": 0,
+    "max_new_tokens": 16
+  },
+  {
+    "mode": "C",
+    "samples": 4,
+    "vqa_exact_match_accuracy": 0.0,
+    "correct_answers": 0,
+    "max_new_tokens": 16
+  },
+  {
+    "mode": "D",
+    "samples": 4,
+    "vqa_exact_match_accuracy": 0.0,
+    "correct_answers": 0,
+    "max_new_tokens": 16
+  }
+]

@@ -66,6 +66,42 @@ uv run --with pyarrow python scripts/download_data.py
 
 ---
 
+### Notebook 구성 및 선택 방법
+
+프로젝트에는 팀 원본 Notebook과 경량 모델 실험용 Notebook이 함께 제공된다. 두 버전은 기본 학습 목적은 같지만, 설정 파일 참조와 일부 선택적 실행 기능이 다를 수 있다.
+
+| Notebook | 역할 |
+|---|---|
+| `00_preprocess.ipynb` | 이미지·질문·정답의 전처리 과정 확인 |
+| `01_vision_encoder.ipynb` | 비전 인코더 출력 특징 및 동결 상태 확인 |
+| `02_language_model.ipynb` | LLM의 텍스트 생성 동작 확인 |
+| `03_vlm.ipynb` | Vision Encoder, Projector, LLM 연결 확인 |
+| `03_a_baseline.ipynb` | 팀 원본 A 평가 |
+| `03_b_alignment.ipynb` | 팀 원본 B Projector 정렬 학습 |
+| `03_c_lora.ipynb` | 팀 원본 C LoRA 추가 학습 |
+| `03_d_joint.ipynb` | 팀 원본 D 공동 학습 |
+| `03_*_local.ipynb` | 경량 모델 조합을 실제 학습·평가한 사례 |
+| `checkpoint_reload_smoke.ipynb` | 저장한 체크포인트와 LoRA Adapter의 재로딩 검사 |
+
+#### 원본과 Local Notebook의 구분
+
+원본 Notebook은 팀 프로젝트에서 제공한 학습 및 모델 저장 절차를 보존하는 용도다.
+
+Local Notebook은 SigLIP2 Base 224 + Qwen3-1.7B 조합을 대상으로 수행한 경량 실험 사례이며, 일부 Hugging Face Hub 업로드 단계를 제외하고 로컬 결과 저장을 중심으로 구성하였다.
+
+새로운 모델 조합을 실험할 때는 원본 Notebook 또는 Local Notebook 중 목적에 적합한 파일을 복사하여 사용할 수 있다. 원본 파일을 직접 덮어쓰는 것보다는 별도 실험용 복사본을 만드는 것을 권장한다.
+
+#### 실행 전 반드시 확인할 사항
+
+1. Notebook의 `CONFIG_FILE`이 사용하려는 YAML을 가리키는지 확인한다.
+2. 모델 이름과 데이터 경로가 해당 실험과 일치하는지 확인한다.
+3. B의 `projector_path`는 저장 위치이며, C와 D의 `projector_path`는 동일한 B 체크포인트를 불러오는 경로임을 확인한다.
+4. 이전 실험의 `output_dir`을 재사용해 결과를 덮어쓰지 않도록 한다.
+5. 각 Notebook은 독립된 커널에서 실행하며, 이전 실험의 GPU 메모리가 해제되었는지 확인한다.
+
+**주의:** Local Notebook은 모든 다른 모델 계열과의 호환성이 검증된 범용 실행 파일이 아니다. 다른 계열의 Vision Encoder 또는 LLM을 사용하는 경우 관련 모델 로딩·전처리·입력 결합 코드를 추가로 수정해야 할 수 있다.
+
+
 ## 3. YAML 복사·관리
 
 ### 3.1. 권장 구조 — 원본은 그대로 둔다
