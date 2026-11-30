@@ -19,3 +19,13 @@ data/vqa/
 # archives / OS files
 *.tar
 .DS_Store
+
+# Local training outputs and model weights
+/outputs/
+/checkpoints/
+
+# Generated experiment reports
+/results/experiments/
+
+# Jupyter temporary files
+.ipynb_checkpoints/

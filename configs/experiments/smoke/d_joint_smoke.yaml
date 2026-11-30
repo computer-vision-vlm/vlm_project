@@ -1,0 +1,44 @@
+seed: 0
+vision_encoder:
+  name: google/siglip2-base-patch16-224   # 512px, 이미지 토큰 1,024개
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-0.6B
+  dtype: bfloat16
+  max_new_tokens: 32
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question.
+    - Preserve the original spelling when quoting text.
+data:
+  train_path: data/vqa/train.jsonl
+  val_path: data/vqa/val.jsonl
+  batch_size: 1          # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4
+  num_workers: 0         # Pod vCPU 수 이하 (vCPU 4개면 3)
+optimizer:
+  lr: 0.00005            # C·D: 이전 C의 과적합을 보고 B의 절반으로 (D는 Projector와 LoRA에 같은 lr)
+  weight_decay: 0.0
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 1              # C·D 동일
+  max_grad_norm: 1.0
+  patience: 1
+  min_delta: 0.001
+projector_path: outputs/b_alignment_smoke/projector.pt   # D: B Projector에서 시작해 함께 학습
+lora:
+  task_type: CAUSAL_LM
+  r: 8                   # q_proj+v_proj, r=8 → LoRA 2,949,120개 + Projector 9,507,840개 = 12,456,960개
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj
+  bias: none
+output_dir: outputs/d_joint_smoke
+hub_repo: vlm-d-joint    # 업로드할 HF 저장소 이름

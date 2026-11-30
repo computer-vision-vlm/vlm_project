@@ -1,0 +1,51 @@
+# RTX 4070 SUPER 12GB: full-data A/B/C/D methodology, smaller backbones; batch_size=1 initially.
+# Test batch_size=2 only after checking actual CUDA peak memory and step time.
+seed: 0
+vision_encoder:
+  name: google/siglip2-base-patch16-224
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-1.7B
+  dtype: bfloat16
+  max_new_tokens: 32
+  system_prompt: 'Answer the question as briefly and accurately as possible.
+
+
+    Rules:
+
+    - Return only the answer, without explanations or repeating the question.
+
+    - Prefer a single word or a short phrase.
+
+    - Use digits for numerical answers.
+
+    - Answer in the same language as the question.
+
+    - Preserve the original spelling when quoting text.'
+data:
+  train_path: data/vqa/train.jsonl
+  val_path: data/vqa/val.jsonl
+  batch_size: 2
+  num_workers: 2
+optimizer:
+  lr: 5.0e-05
+  weight_decay: 0.0
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 1
+  max_grad_norm: 1.0
+  patience: 1
+  min_delta: 0.001
+projector_path: outputs/b_alignment_local/projector.pt
+lora:
+  task_type: CAUSAL_LM
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj
+  bias: none
+output_dir: outputs/c_lora_local
+hub_repo: vlm-c-lora

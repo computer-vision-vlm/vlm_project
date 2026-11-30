@@ -1,0 +1,34 @@
+seed: 0
+vision_encoder:
+  name: google/siglip2-base-patch16-224   # 224px, 이미지 토큰 196개
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-0.6B
+  dtype: bfloat16
+  max_new_tokens: 32
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question.
+    - Preserve the original spelling when quoting text.
+data:
+  train_path: data/vqa/train.jsonl
+  val_path: data/vqa/val.jsonl
+  batch_size: 1      # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4
+  num_workers: 0        # Pod vCPU 수 이하 (vCPU 4개면 3)
+optimizer:
+  lr: 0.0001             # batch 2 기준. batch 4면 0.0002
+  weight_decay: 0.0
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 1
+  max_grad_norm: 1.0
+  patience: 1            # epochs 3에서 patience 3이면 early stopping이 걸리지 않음
+  min_delta: 0.001
+projector_path: outputs/b_alignment_smoke/projector.pt
+hub_repo: vlm-b-alignment     # 업로드할 HF 저장소 이름
