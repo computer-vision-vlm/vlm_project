@@ -220,6 +220,9 @@ vlm_project/
 │   ├── download_data.py       # 공통 수집 로직과 전체 데이터 구성
 │   ├── vqa_rules.py           # 문항 선별과 이미지 ID 기반 분할
 │   ├── vqa_images.py          # 이미지 저장과 유사 이미지 검사
+│   ├── vqa_sources/           # 출처별 리더(gqa, vqav2, tallyqa, textvqa, clevr)와 D+ 수량 문항 수집(count_train)
+│   ├── dplus.py               # D+용 추가 20,000문항 선별 (download_data.py의 plus 단계)
+│   ├── audit_dplus.py         # 저장된 D+ 이미지의 일치·유사 쌍 재검사
 │   └── make_e_split.py        # 실험 E용 train_e.jsonl (train_plus에서 30,000문항)
 ├── src/
 │   ├── data/
@@ -303,7 +306,7 @@ uv run --with pyarrow python scripts/download_data.py
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
-D+는 새 이미지 한 장에 한 문항을 배정한다. 실제 선별 행은 [압축 JSONL](data/manifests/train_plus_added.jsonl.gz)에 보관한다.
+D+는 새 이미지 한 장에 한 문항을 배정한다. 실제 선별 행은 데이터를 생성할 때 `data/vqa/train_plus_added.jsonl`에, 선별 통계는 `data/vqa/plus_stats.json`에 저장된다(git 제외). 기본 인자로 다시 생성하면 같은 파일이 나온다(`train_plus_added.jsonl` sha256 `29c41b13…`, `train_plus.jsonl` sha256 `017a8a82…`).
 
 | 원본 학습 분할 | 추가 문항 | 선별 조건 |
 |---|---:|---|
@@ -358,7 +361,7 @@ JSONL 한 줄의 형식:
 
 **모델 입력 전처리.** [VQADataset](src/data/dataset.py)은 JSONL의 상대 경로로 이미지를 열고 RGB로 변환한다. [VQAPreprocessor](src/data/preprocess.py)는 D 설정에서 SigLIP2 processor로 이미지를 512×512로 변환·정규화하고, 질문을 토큰화해 이미지 자리 1,024개를 확보한다. 학습 시 정답과 EOS를 붙이고 해당 구간만 손실에 포함한다. [VQACollator](src/data/collator.py)는 배치 내 텍스트를 패딩하고 이미지 텐서를 쌓는다.
 
-**D+ 누수 검사 범위.** 새 후보는 기존 train·val·test 및 먼저 채택한 추가 사진 전체와 비교한다. 동일 경로와 문항 ID를 제외하고 64비트 dHash 거리 ≤4, pHash 거리 ≤6, 또는 두 거리 모두 ≤10인 사진도 제외한다. val·test에는 pHash ≤8 또는 두 거리 모두 ≤12의 추가 기준을 적용한다. 검증 단계에서 저장된 JPEG를 다시 열어 파일 SHA-256과 RGB 픽셀 SHA-256까지 비교한다. 기존 54,726문항에 대한 이전 육안 대조에서는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. [검증 결과](data/manifests/dplus_audit.json)
+**D+ 누수 검사 범위.** 새 후보는 기존 train·val·test 및 먼저 채택한 추가 사진 전체와 비교한다. 동일 경로와 문항 ID를 제외하고 64비트 dHash 거리 ≤4, pHash 거리 ≤6, 또는 두 거리 모두 ≤10인 사진도 제외한다. val·test에는 pHash ≤8 또는 두 거리 모두 ≤12의 추가 기준을 적용한다. 검증 단계에서 저장된 JPEG를 다시 열어 파일 SHA-256과 RGB 픽셀 SHA-256까지 비교한다. 기존 54,726문항에 대한 이전 육안 대조에서는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. 검증 결과는 위 `audit_dplus.py` 명령이 `--report`로 지정한 파일(`data/vqa/dplus_audit.json`)에 저장한다.
 
 ## 5. 평가 방법
 
