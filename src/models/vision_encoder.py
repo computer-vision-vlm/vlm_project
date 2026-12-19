@@ -11,6 +11,10 @@ class VisionEncoderConfig:
   dtype: str = "bfloat16" # 데이터 타입
 
 class VisionEncoder(nn.Module):
+  """
+  고정(frozen)된 SigLIP2 비전 인코더. 이미지를 패치 단위 특징 벡터로 바꾼다.
+  모든 실험(A~D)에서 학습하지 않는다.
+  """
   def __init__(self, config: VisionEncoderConfig):
     super().__init__()
     self.config = config
@@ -21,7 +25,7 @@ class VisionEncoder(nn.Module):
     self.train(mode=False)  # 모델을 평가 모드로 설정 (dropout, batchnorm 등 비활성화)
 
     self.hidden_size = self.model.config.hidden_size
-    # 토큰 수 계산
+    # 토큰 수 계산: (이미지 한 변 / 패치 크기)^2 = (512 / 16)^2 = 1,024
     self.num_tokens = (self.model.config.image_size // self.model.config.patch_size) ** 2
 
   def train(self, mode: bool = True):
@@ -30,6 +34,7 @@ class VisionEncoder(nn.Module):
     self.model.eval()  # SigLIP 모델은 항상 평가 모드로 유지
     return self
 
+  # 인코더는 학습하지 않으므로 기울기를 계산하지 않아 메모리와 시간을 줄인다.
   @torch.no_grad()
   def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
     # 전처리 후 픽셀 값 변환

@@ -15,6 +15,11 @@ class LanguageModelConfig:
   system_prompt: str = "" # 시스템 프롬프트 (모델에게 특정 역할을 부여하거나 지침을 제공하는 데 사용)
 
 class LanguageModel(nn.Module):
+  """
+  텍스트 전용 LLM(Qwen3)을 감싼 모듈. 임베딩 조회, forward(loss 계산), greedy 생성만 담당한다.
+  원본 가중치는 고정하고, 실험 C·D에서는 노트북에서 self.model에 LoRA adapter를 붙인다.
+  """
+  # Qwen 토크나이저에 이미 있는 미사용 특수 토큰을 이미지 자리표시자로 빌려 쓴다.
   IMAGE_PLACEHOLDER = "<|image_pad|>"
 
   def __init__(self, config: LanguageModelConfig):
@@ -37,6 +42,8 @@ class LanguageModel(nn.Module):
 
 
   def forward(self, inputs_embeds: torch.Tensor, attention_mask, labels=None) -> dict:
+    # 이미지 임베딩이 섞여 있으므로 input_ids가 아니라 inputs_embeds를 직접 넣는다.
+    # labels를 주면 다음 토큰 예측 cross-entropy loss가 outputs.loss로 반환된다.
     return self.model(
         inputs_embeds=inputs_embeds,
         attention_mask=attention_mask,
@@ -51,8 +58,8 @@ class LanguageModel(nn.Module):
           inputs_embeds=inputs_embeds,
           attention_mask=attention_mask,
           max_new_tokens=kwargs.pop("max_new_tokens", self.config.max_new_tokens),
-          do_sample=False,
-          num_beams=1,
+          do_sample=False,  # 샘플링 없이 확률이 가장 높은 토큰만 선택 (결과 재현 가능)
+          num_beams=1,  # beam search 미사용
           pad_token_id=self.tokenizer.pad_token_id,
           **kwargs,
       )

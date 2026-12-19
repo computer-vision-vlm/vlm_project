@@ -32,6 +32,7 @@ class Predictor:
         if inputs["input_ids"].shape[1] + self.max_new_tokens > context_length:
             raise ValueError("입력 길이와 생성 길이가 LLM의 문맥 길이를 초과합니다.")
         self.model.eval()
+        # inputs_embeds로 생성하면 반환값에 프롬프트가 포함되지 않고 새로 생성한 토큰만 들어 있다.
         output_ids = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens)
         return [answer.strip() for answer in self.tokenizer.batch_decode(output_ids, skip_special_tokens=True)]
 
@@ -45,6 +46,7 @@ class Predictor:
         records = []
         for batch in tqdm(data_loader, desc="Evaluate", disable=not progress):
             predictions = self.predict(batch)
+            # 지금까지 채점한 문항 수가 곧 이 배치 첫 문항의 정답 위치다 (순서 고정이 전제).
             start = len(records)
             expected = batch["input_ids"].shape[0]
             if len(predictions) != expected:

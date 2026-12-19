@@ -42,6 +42,7 @@ def edit_distance(reference: str, prediction: str) -> int:
 
 
 def score_prediction(reference: dict, prediction: str) -> dict:
+    """문항 하나를 채점한다. 정규화한 예측이 대표 정답과 완전히 같아야 정답이다."""
     task = reference["type"]
     if task not in TASK_TYPES:
         raise ValueError(f"지원하지 않는 평가 유형: {task}")
@@ -68,6 +69,7 @@ def score_prediction(reference: dict, prediction: str) -> dict:
 
 
 def compute_metrics(records: list[dict]) -> dict:
+    """채점된 문항들을 유형별로 집계한다: 정확도, 수량 MAE, 문자 EM·CER, Macro·Micro 정확도."""
     if not records:
         raise ValueError("평가할 예측이 없습니다.")
     # 1. 문항 유형별로 예측 결과를 묶어 각각의 지표 계산

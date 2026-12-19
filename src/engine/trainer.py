@@ -7,6 +7,10 @@ from ..models.vlm import VLM
 
 
 class Trainer:
+  """
+  직접 작성한 학습 루프 (HF Trainer 미사용).
+  epoch마다 학습 -> 검증을 반복하고, 검증 loss 기준 early stopping과 best epoch 가중치 복원을 수행한다.
+  """
   def __init__(
       self,
       model: VLM,
@@ -31,6 +35,7 @@ class Trainer:
     self.min_delta = min_delta
     self.restore_best = restore_best
 
+    # requires_grad=True인 파라미터만 학습 대상이다 (B: Projector, C: LoRA, D: Projector + LoRA).
     self.trainable_parameters = [param for param in self.model.parameters() if param.requires_grad]
 
     if not self.trainable_parameters:
@@ -51,9 +56,14 @@ class Trainer:
     return {k: v.to(self.device) for k, v in batch.items()}
 
   def _compute_loss(self, batch):
+    """
+    배치의 loss와, 그 loss 계산에 쓰인 정답 토큰 수를 함께 반환합니다.
+    """
     if "labels" not in batch:
       raise ValueError("학습·검증 배치에는 labels가 필요합니다.")
 
+    # LLM은 위치 t의 출력으로 t+1 토큰을 예측하므로 실제 loss에는 labels[:, 1:]만 쓰인다.
+    # 그중 -100(프롬프트·패딩)이 아닌 정답 토큰만 센다.
     num_tokens = (
         batch["labels"][:, 1:] != -100
     ).sum().item()
@@ -203,6 +213,7 @@ class Trainer:
 
     start_epoch = len(self.history)
 
+    # 이전 fit 호출에 이어서 학습할 수 있도록 지금까지 기록된 epoch 수에서 시작합니다.
     for epoch in range(start_epoch, start_epoch + epochs):
       # 기존 함수 내부에서 epoch + 1로 표시하므로
       # 여기서는 0부터 시작하는 epoch를 전달합니다.
@@ -219,11 +230,13 @@ class Trainer:
       improved = val_loss < self.best_val_loss - self.min_delta
 
       if improved:
+        # 최고 기록 갱신: 기준 loss와 epoch를 바꾸고 이 시점의 학습 대상 가중치를 보관합니다.
         self.best_val_loss = val_loss
         self.best_epoch = epoch + 1
         self.bad_epochs = 0
         self.best_state = self._snapshot_trainable()
       else:
+        # 개선이 없으면 횟수를 늘립니다. patience에 도달하면 아래에서 학습을 멈춥니다.
         self.bad_epochs += 1
 
       # 현재 학습률 및 epoch 결과 기록
@@ -246,6 +259,7 @@ class Trainer:
         f"patience={self.bad_epochs}/{self.patience}"
       )
 
+      # 검증 loss가 patience회 연속 개선되지 않으면 과적합으로 보고 조기 종료합니다.
       if self.bad_epochs >= self.patience:
         self.early_stopped = True
 
