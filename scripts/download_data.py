@@ -25,7 +25,7 @@ else:
 
 SEED = 0
 TYPES = ("count", "attribute", "spatial", "ocr")
-STEPS = ("train", "test", "dedup")
+STEPS = ("train", "test", "dedup", "plus")
 
 def read_jsonl(path: Path) -> list[dict]:
     with open(path, encoding="utf-8") as f:
@@ -167,9 +167,9 @@ class TestWriter:
         return stats
 
 
-def build_test(out: Path, a, hasher: ImageHasher):
+def build_test(out: Path, a, hasher: ImageHasher, train_file="train.jsonl"):
     print("\n#### 2단계: test", flush=True)
-    splits = {name: read_jsonl(out / f"{name}.jsonl") for name in ("train", "val")}
+    splits = {"train": read_jsonl(out / train_file), "val": read_jsonl(out / "val.jsonl")}
     used_ids = image_ids_by_source(splits)
     print("train/val 이미지 해시 계산 중...", flush=True)
     index = image_index(chain(splits["train"], splits["val"]), hasher, a.max_distance)
@@ -184,10 +184,10 @@ def build_test(out: Path, a, hasher: ImageHasher):
 
 
 # ============================================================================= 3단계: val 중복 제거
-def dedup_val(out: Path, a, hasher: ImageHasher):
+def dedup_val(out: Path, a, hasher: ImageHasher, train_file="train.jsonl"):
     """val 중 train과 같은 사진을 쓰는 문항을 뺀다. 여러 번 실행해도 결과가 같다."""
     print("\n#### 3단계: val 중복 제거", flush=True)
-    train, val = read_jsonl(out / "train.jsonl"), read_jsonl(out / "val.jsonl")
+    train, val = read_jsonl(out / train_file), read_jsonl(out / "val.jsonl")
     train_index = image_index(train, hasher, a.max_distance)
     duplicate_images = {p for p in sorted({r["image"] for r in val}) if train_index.is_duplicate(hasher(p))}
 
@@ -217,9 +217,13 @@ TRAIN_PER_IMAGE = {"gqa": 1, "vqav2": 1, "textvqa": 2, "tallyqa": 1, "clevr": 1}
 class TrainingPoolWriter:
     """기존 train/val/test와 겹치지 않는 새 이미지에서만 train 문항을 추가한다."""
 
-    def __init__(self, out: Path, used_ids: dict[str, set], index: NearDuplicateIndex, rng: random.Random, caps: dict):
-        self.caps = caps
+    def __init__(self, out: Path, used_ids: dict[str, set], index: NearDuplicateIndex, rng: random.Random,
+                 caps: dict, per_image: dict | None = None, kind_caps: dict | None = None):
         self.out = out
+        self.caps = caps                  # (source, type) → 목표 문항 수
+        self.per_image_cap = TRAIN_PER_IMAGE if per_image is None else per_image
+        self.kind_caps = kind_caps or {}          # (source, type) → {정답 종류: 상한}. 없으면 종류를 보지 않는다
+        self.kind_count = collections.Counter()   # (source, type, 정답 종류) → 개수
         self.used_ids = used_ids                  # 출처별 train/val/test 이미지 id
         self.index = index                        # val/test 이미지 해시 (내용이 같은 사진 차단)
         self.rng = rng
@@ -253,14 +257,19 @@ class TrainingPoolWriter:
         self.image_ok[key] = ok
         return ok
 
-    def add(self, *, source, typ, image_id, data, question, answer, answers=None, qid=None) -> bool:
+    def add(self, *, source, typ, image_id, data, question, answer, answers=None, qid=None,
+            kind: str | None = None) -> bool:
         answer = str(answer).strip().lower()
         if not answer or (source, typ) not in self.caps or self.full(source, typ):
             return False
-        if self.per_image[(source, image_id, typ)] >= TRAIN_PER_IMAGE[source]:
+        kinds = self.kind_caps.get((source, typ))
+        if kinds is not None and self.kind_count[(source, typ, kind)] >= kinds.get(kind, 0):
+            return False                          # 이 정답 종류의 상한을 채웠다 (같은 이미지의 다른 문항은 계속 본다)
+        if self.per_image[(source, image_id, typ)] >= self.per_image_cap[source]:
             return False
         if not self._check_image(source, image_id, data):
             return False
+        self.kind_count[(source, typ, kind)] += 1
         self.rows.append({"id": f"{source}_{qid}", "image": f"images/{source}/{image_id}.jpg",
                           "question": question.strip(), "answer": answer, "answers": answers,
                           "type": typ, "source": source, "split": "train"})
@@ -297,6 +306,27 @@ def finish_training_split(out, args, hasher):
     stats_path.write_text(json.dumps(dict(sorted(stats.items())), indent=2))
 
 
+# ============================================================================= D+ 학습: 최종 모델(D+)용 train 보강
+PLUS_OUTPUTS = ("train_plus.jsonl", "train_plus_added.jsonl", "plus_stats.json")
+
+
+def build_plus(out, args):
+    if __package__:
+        from .dplus import build
+    else:
+        from dplus import build
+    splits = {s: read_jsonl(out / f"{s}.jsonl") for s in ("train", "val", "test")}
+    added, stats = build(out, args, splits)
+    with TemporaryDirectory(dir=out) as tmp:
+        work = Path(tmp)
+        write_jsonl(work / "train_plus_added.jsonl", added)
+        write_jsonl(work / "train_plus.jsonl", splits["train"] + added)
+        (work / "plus_stats.json").write_text(json.dumps(stats, indent=2) + "\n")
+        for name in PLUS_OUTPUTS:
+            (work / name).replace(out / name)
+    print(json.dumps(stats, indent=2), flush=True)
+
+
 # ============================================================================= main
 def parse_args(split=None):
     ap = argparse.ArgumentParser(description="VQA train/val/test 데이터 다운로드·정리")
@@ -310,6 +340,8 @@ def parse_args(split=None):
         ap.description = f"VQA {split} 분할 다운로드"
         ap.set_defaults(split=split, steps=(), cap=None, val_cap=0, gqa_image_shards=0,
                         textvqa_train_shards=0, textvqa_val_shards=0)
+    ap.add_argument("--count-cache", type=Path, default=Path.home() / ".cache/vqa-count-train",
+                    help="TallyQA/VQAv2 공식 train 주석과 COCO 사진 캐시")
     ap.add_argument("--overwrite", action="store_true", help="이미 있는 결과 jsonl을 덮어쓴다")
     ap.add_argument("--sources", nargs="+", choices=list(SOURCES), default=list(SOURCES))
     if split != "val":
@@ -388,6 +420,9 @@ def build_training(out, args):
         finish_training_split(work, args, hasher)
         manifests = ["train.jsonl"]
         reports = []
+        build_plus(work, args)
+        manifests.extend(("train_plus.jsonl", "train_plus_added.jsonl"))
+        reports.append("plus_stats.json")
         if train_only:
             stats = json.loads((work / "stats.json").read_text())
             stats = {key: n for key, n in stats.items()
@@ -414,12 +449,17 @@ def check_step_files(out, a):
             targets.append("val.jsonl")
     if not a.split and "test" in a.steps:
         targets.extend(("test.jsonl", "test_stats.json"))
+    if a.split == "train" or (not a.split and ("train" in a.steps or "plus" in a.steps)):
+        targets.extend(PLUS_OUTPUTS)
     existing = [str(out / name) for name in targets if (out / name).exists()]
     if existing and not a.overwrite:
         sys.exit(f"이미 있는 파일: {', '.join(existing)}\n빈 --out 폴더를 사용하거나 --overwrite를 지정하세요.")
     if a.split or "train" in a.steps:
         return
     required = ["train.jsonl", "val.jsonl"]
+    if "plus" in a.steps:
+        if "test" not in a.steps:
+            required.append("test.jsonl")
     for name in required:
         if not (out / name).exists():
             sys.exit(f"{out / name}가 없습니다. 앞 단계를 먼저 실행하세요.")
@@ -457,7 +497,7 @@ def main(split=None):
             names = ["val.jsonl"]
         elif args.split == "train" or "train" in args.steps:
             build_training(out, args)
-            names = ["train.jsonl"]
+            names = ["train.jsonl", "train_plus.jsonl"]
             if not args.split:
                 names.append("val.jsonl")
                 if "test" in args.steps:
@@ -465,12 +505,16 @@ def main(split=None):
         else:
             names = []
             hasher = ImageHasher(out)
+            train_file = "train_plus.jsonl" if (out / "train_plus.jsonl").exists() else "train.jsonl"
             if "test" in args.steps:
-                build_test(out, args, hasher)
+                build_test(out, args, hasher, train_file=train_file)
                 names.append("test.jsonl")
             if "dedup" in args.steps:
-                dedup_val(out, args, hasher)
+                dedup_val(out, args, hasher, train_file=train_file)
                 names.append("val.jsonl")
+            if "plus" in args.steps:
+                build_plus(out, args)
+                names.append("train_plus.jsonl")
         write_source_manifests(out, names)
     print("\n완료:", out)
 

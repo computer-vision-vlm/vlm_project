@@ -41,6 +41,20 @@ def gqa_type(r: dict) -> str | None:
     return None
 
 
+DIRECTION_ANSWERS = frozenset({"left", "right", "top", "bottom", "front", "back", "above", "below",
+                               "middle", "center", "inside", "outside"})
+
+
+def spatial_answer_kind(answer: str) -> str:
+    """공간 문항 정답의 종류. yes/no → yesno, 방향어 → direction, 그 외(물체 이름 등) → object."""
+    a = answer.strip().lower()
+    if a in ("yes", "no"):
+        return "yesno"
+    if a in DIRECTION_ANSWERS:
+        return "direction"
+    return "object"
+
+
 def vqav2_type(question_type: str, answer: str) -> str | None:
     """'how many' + 숫자 답 → count, 'what color' → attribute."""
     if question_type.startswith("how many"):

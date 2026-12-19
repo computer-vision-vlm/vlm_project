@@ -1,0 +1,45 @@
+seed: 0
+vision_encoder:
+  name: google/siglip2-so400m-patch16-512   # 512px, 이미지 토큰 1,024개
+  dtype: bfloat16
+language_model:
+  name: Qwen/Qwen3-4B
+  dtype: bfloat16
+  max_new_tokens: 32
+  system_prompt: |-
+    Answer the question as briefly and accurately as possible.
+
+    Rules:
+    - Return only the answer, without explanations or repeating the question.
+    - Prefer a single word or a short phrase.
+    - Use digits for numerical answers.
+    - Answer in the same language as the question.
+    - Preserve the original spelling when quoting text.
+data:
+  # D+: D와 학습 데이터만 다르다. 5단계(plus)로 만든 train_plus.jsonl = train.jsonl + 개방형 GQA 8,000 + OCR 8,000 + 수량 4,000
+  train_path: data/vqa/train_plus.jsonl
+  val_path: data/vqa/val.jsonl          # A~D와 같은 검증 세트 (바꾸지 않는다)
+  batch_size: 2          # Qwen3-4B + 이미지 토큰 1,024개는 A40(48GB)에서 batch 4가 빠듯함. 80GB GPU면 4
+  num_workers: 4         # Pod vCPU 수 이하 (vCPU 4개면 3)
+optimizer:
+  lr: 0.00005            # D와 동일
+  weight_decay: 0.0
+scheduler:
+  warmup_ratio: 0.05
+training:
+  epochs: 1              # D와 동일
+  max_grad_norm: 1.0
+  patience: 1
+  min_delta: 0.001
+projector_path: outputs/b_alignment/projector.pt   # D와 같은 B Projector에서 시작
+lora:
+  task_type: CAUSAL_LM
+  r: 8                   # D와 동일: q_proj+v_proj, r=8 → LoRA 2,949,120개 + Projector 9,507,840개
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj
+  bias: none
+output_dir: outputs/d_plus
+hub_repo: vlm-d-plus     # 업로드할 HF 저장소 이름

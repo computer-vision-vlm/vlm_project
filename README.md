@@ -126,10 +126,16 @@ uv run hf download Qwen/Qwen3-4B
 
 ### 1-2. 데이터 생성
 
-데이터(`data/vqa/`, 약 5GB)는 git에 없다. 스크립트 한 줄로 만들며, 기본 인자로 빈 폴더에 실행하면 모두 같은 데이터가 나온다. 자세한 내용은 [4절](#4-데이터)에 있다.
+데이터(`data/vqa/`)는 git에 없다. 스크립트 한 줄로 만들며, 기본 인자로 빈 폴더에 실행하면 모두 같은 데이터가 나온다. 자세한 내용은 [4절](#4-데이터)에 있다.
 
 ```bash
 uv run --with pyarrow python scripts/download_data.py
+```
+
+위 명령은 D+용 `train_plus.jsonl`도 생성한다. 기존 D용 데이터가 이미 준비된 폴더에서는 아래 명령으로 추가 20,000문항만 구성할 수 있다.
+
+```bash
+uv run --with pyarrow python scripts/download_data.py --steps plus --overwrite
 ```
 
 ### 1-3. 실험 실행
@@ -142,6 +148,8 @@ uv run --with pyarrow python scripts/download_data.py
 | 2 | `notebooks/03_b_alignment.ipynb` | Projector 학습 → 저장 → 검증 평가 → Hub 업로드 |
 | 3 | `notebooks/03_c_lora.ipynb` | B Projector 고정, LoRA 학습 → 저장 → 평가 → 업로드 |
 | 3 | `notebooks/03_d_joint.ipynb` | B Projector에서 시작해 Projector와 LoRA 함께 학습 → 저장 → 평가 → 업로드 |
+| 4 | `notebooks/03_d_plus.ipynb` | D와 같은 과정을 `d_plus.yaml`로 실행. 데이터만 `train_plus.jsonl`로 바뀌고, 학습 전에 모든 이미지 파일이 있는지 확인한다 |
+| 5 | `notebooks/03_e_lora_all.ipynb` | D+ 결과(`outputs/d_plus`)에서 이어 학습. D+ adapter를 LLM에 합친 뒤 모든 선형층 LoRA(r 16)를 붙여 Projector와 함께 학습한다. 먼저 `scripts/make_e_split.py`로 `train_e.jsonl`을 만든다 |
 
 Qwen3-4B 학습은 A40(48GB)에서 batch 2로 했다(최대 할당 메모리 24.6GB). 로컬(Apple Silicon 등)에서는 전체 학습이 어렵다. 설정의 모델 이름을 `Qwen/Qwen3-0.6B`, dtype을 `float32`로 바꾸고 샘플 몇 개로 동작만 확인한다.
 
@@ -154,7 +162,7 @@ uv run python -m ipykernel install --user --name vlm
 ```
 
 ```bash
-mkdir -p runs logs && for nb in 03_a_baseline 03_b_alignment 03_c_lora 03_d_joint; do uv run --with papermill papermill notebooks/$nb.ipynb runs/$nb.ipynb -k vlm --log-output > logs/$nb.log 2>&1 || break; done
+mkdir -p runs logs && for nb in 03_a_baseline 03_b_alignment 03_c_lora 03_d_joint 03_d_plus; do uv run --with papermill papermill notebooks/$nb.ipynb runs/$nb.ipynb -k vlm --log-output > logs/$nb.log 2>&1 || break; done
 ```
 
 - 진행 상황은 `tail -c 400 logs/03_b_alignment.log`로 본다. 진행 표시줄이 한 줄을 덮어쓰므로 `tail -n`보다 이 방식이 읽기 편하다.
@@ -184,8 +192,12 @@ LLM과 비전 인코더 원본 가중치는 저장하지 않는다. 마지막 �
 | B | 학습 | 없음 | 1e-4 / 3 (best 복원) | 9,507,840 | `configs/b_alignment.yaml` | `outputs/b_alignment` / `vlm-b-alignment` |
 | C | B 가중치 로드 후 고정 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 2,949,120 | `configs/c_lora.yaml` | `outputs/c_lora` / `vlm-c-lora` |
 | D | B 가중치에서 시작해 함께 학습 | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_joint.yaml` | `outputs/d_joint` / `vlm-d-joint` |
+| D+ | D와 동일 (데이터만 `train_plus.jsonl`) | q_proj, v_proj / r 8 / alpha 16 | 5e-5 / 1 | 12,456,960 | `configs/d_plus.yaml` | `outputs/d_plus` / `vlm-d-plus` |
+| E | D+ Projector에서 이어 학습 (D+ adapter는 LLM에 병합) | 모든 선형층 7종 / r 16 / alpha 32 | 5e-5 / 1 | 42,537,984 | `configs/e_lora_all.yaml` | `outputs/e_lora_all` / `vlm-e-lora-all` |
 
 - **비교 설계:** A→B는 Projector 정렬의 효과, B→C는 LoRA의 효과를 본다. C와 D는 lr, epoch, LoRA 설정, 데이터가 같고 Projector 학습 여부만 다르므로, C→D는 Projector 추가 학습의 효과다.
+- **D+ (최종 제출 모델):** A~D는 같은 train으로 비교하고, D+만 실사 공간·OCR 문항을 보강한 train으로 학습한다. D와 데이터 외 조건(B Projector 시작점, lr, epoch, LoRA, val)이 같으므로 D→D+는 데이터 보강의 효과다. A~D 비교표에는 넣지 않고 따로 보고한다.
+- **E (최종 모델 후보):** D+ 검증과 실사진 150문항 테스트에서 오답의 절반이 공간·관계 추론이어서, LLM 쪽 학습 범위를 q·v에서 모든 선형층(q, k, v, o, gate, up, down)으로 넓힌다. D+ 가중치에서 이어 학습하므로 새 이미지는 받지 않고 `train_plus.jsonl`에서 30,000문항을 다시 뽑는다. 이때 D+에서 생긴 큰 수 쏠림(정답 0~4를 5 이상으로 답함)을 줄이려고 정답이 5 이상인 실사진 수량 문항은 600개(실사진 수량의 12.7%, val은 11.4%)로 제한한다. LoRA 범위와 데이터 구성이 함께 바뀌므로 개별 효과 비교가 아니라 최종 모델 후보로 보고한다. 추론할 때는 원본 LLM에 `base_adapter/`(D+ adapter)를 합친 뒤 E adapter를 적용한다.
 - **C·D의 lr과 epoch:** B가 epoch 3에서 과적합됐다(train loss는 내려가고 val loss는 올라감). LoRA는 Projector보다 학습 데이터를 더 빨리 외울 수 있으므로, C·D는 B의 절반 lr로 1 epoch만 학습한다.
 - **모든 실험 공통:** batch 2, AdamW(weight decay 0), warmup 5% + cosine 스케줄, gradient clipping 1.0, seed 0. early stopping은 patience 1, min_delta 0.001이다. 생성은 greedy(`do_sample=False`, `num_beams=1`), `max_new_tokens` 32, 왼쪽 패딩, thinking 끔이다.
 - **설정 파일 규칙:** `vision_encoder`와 `language_model` 절은 A~D 모두 같아야 한다. C·D 노트북은 B의 `projector.pt`에 저장된 설정과 비교해 다르면 멈춘다.
@@ -199,13 +211,16 @@ vlm_project/
 │   ├── a_baseline.yaml        # 실험 A: 모델 이름, dtype, 시스템 프롬프트, 생성 길이
 │   ├── b_alignment.yaml       # 실험 B: + 데이터 경로, optimizer, scheduler, early stopping, Hub 저장소
 │   ├── c_lora.yaml            # 실험 C: + B Projector 경로, LoRA 설정
-│   └── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+│   ├── d_joint.yaml           # 실험 D: C와 같고 출력 폴더·저장소만 다름
+│   ├── d_plus.yaml            # 실험 D+: D와 같고 train 경로·출력 폴더·저장소만 다름
+│   └── e_lora_all.yaml        # 실험 E: D+에서 이어 학습, 모든 선형층 LoRA r 16
 ├── scripts/
 │   ├── download_train.py      # train 분할 다운로드
 │   ├── download_val.py        # val 분할 다운로드
 │   ├── download_data.py       # 공통 수집 로직과 전체 데이터 구성
 │   ├── vqa_rules.py           # 문항 선별과 이미지 ID 기반 분할
-│   └── vqa_images.py          # 이미지 저장과 유사 이미지 검사
+│   ├── vqa_images.py          # 이미지 저장과 유사 이미지 검사
+│   └── make_e_split.py        # 실험 E용 train_e.jsonl (train_plus에서 30,000문항)
 ├── src/
 │   ├── data/
 │   │   ├── preprocess.py      # VQAPreprocessor: 이미지·텍스트 → 텐서 (프롬프트 규칙 전부)
@@ -231,7 +246,9 @@ vlm_project/
 │   ├── 03_a_baseline.ipynb        # 실험 A
 │   ├── 03_b_alignment.ipynb       # 실험 B
 │   ├── 03_c_lora.ipynb            # 실험 C
-│   └── 03_d_joint.ipynb           # 실험 D
+│   ├── 03_d_joint.ipynb           # 실험 D
+│   ├── 03_d_plus.ipynb            # 실험 D+ (D + 보강 데이터)
+│   └── 03_e_lora_all.ipynb        # 실험 E (D+에서 이어 학습, 모든 선형층 LoRA)
 ├── data/vqa/                      # (git 제외) 1-2의 스크립트로 생성
 └── outputs/                       # (git 제외) 노트북이 저장하는 실험 결과
 ```
@@ -242,13 +259,15 @@ vlm_project/
 
 프로젝트 루트에서 통합 명령을 실행하면 기존 실험의 학습 54,726문항(기본 32,726 + 보강 22,000), 검증 3,372문항, 테스트 1,800문항을 구성한다. 기본 출력 폴더는 `data/vqa/`다.
 
+학습 데이터를 생성할 때 D+용 `train_plus.jsonl`도 저장한다. 기존 학습 54,726문항에 GQA 개방형 8,000문항, TextVQA OCR 8,000문항, 정답이 5 이상인 수량 4,000문항을 더해 **74,726문항**을 구성한다. 검증과 테스트는 D와 공유한다. 기존 54,726문항과 평가 파일이 있으면 `--steps plus`로 D+만 만들 수 있다.
+
 ```bash
 uv run --with pyarrow python scripts/download_data.py
 ```
 
 각 Hugging Face 저장소의 리더는 `scripts/vqa_sources/` 아래에 있다. `gqa.py`, `vqav2.py`, `tallyqa.py`, `textvqa.py`, `clevr.py`가 각각 원본 필드, shard, 분할 및 최종 학습 목표(`TRAIN_TARGETS`)를 정의한다. 데이터 다운로드 명령 하나로 최종 문항까지 수집한다. 검증·테스트 이미지를 먼저 확보한 뒤 같은 이미지 ID와 유사 이미지 해시를 검사하면서 목표를 채운다.
 
-학습 코드는 통합 `data/vqa/train.jsonl`을 읽는다. 동시에 `data/vqa/by_source/<출처>/{train,val,test}.jsonl`에 해당 출처의 행을 같은 순서로 저장한다. 이미지 경로는 통합 파일과 동일하게 `data/vqa/` 기준이다. 개별 분할을 실행하면 요청한 분할 파일만 갱신한다.
+학습 코드는 통합 `data/vqa/train.jsonl`을 읽는다. 동시에 `data/vqa/by_source/<출처>/{train,val,test}.jsonl`에 해당 출처의 행을 같은 순서로 저장한다. 이미지 경로는 통합 파일과 동일하게 `data/vqa/` 기준이다. 개별 분할을 실행하면 요청한 분할 파일만 갱신한다. D+용 `train_plus.jsonl`도 같은 방식으로 출처별로 저장한다.
 
 | 실행 명령 (아래 파일명 앞에 `uv run --with pyarrow python scripts/`를 붙인다) | 결과 |
 |---|---|
@@ -262,7 +281,7 @@ uv run --with pyarrow python scripts/download_data.py
 
 | 출처 | 유형 | 선별 규칙 | train / val | test |
 |---|---|---|---|---|
-| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 프로젝트 매핑: val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
+| GQA | attribute, spatial | `semantic=attr` → 속성, `semantic=rel` + 공간어(left/right/behind…) → 공간 | 프로젝트 매핑: 원본 val_balanced 이미지 shard 0~2 → train, testdev → val | val_balanced 중 train에 안 쓰인 이미지 |
 | VQAv2 | count, attribute | `how many` + 숫자 답 → 수량, `what color` → 속성 | validation shard 0~9, 이미지 id 해시 9:1 | validation shard 10, 11 |
 | TallyQA | count | 전부 counting | test shard 0~1, 이미지 해시 9:1 | test shard 2 |
 | TextVQA | ocr | 10명 응답의 최빈값을 정답으로 | 공식: train shard 0~3 → train, validation shard 0 → val | validation shard 1 |
@@ -284,12 +303,35 @@ uv run --with pyarrow python scripts/download_data.py
 - test를 고를 때 train/val과 같은 이미지 id라서 뺀 문항이 2,547개, 내용 해시로 같은 사진이라 뺀 문항이 76개다.
 - 3단계 dedup에서 val 35문항(사진 18장)을 뺐다. 3,407개였던 val이 3,372개가 됐다.
 
+D+는 새 이미지 한 장에 한 문항을 배정한다. 실제 선별 행은 [압축 JSONL](data/manifests/train_plus_added.jsonl.gz)에 보관한다.
+
+| 원본 학습 분할 | 추가 문항 | 선별 조건 |
+|---|---:|---|
+| GQA train_balanced | 8,000 | 구조가 `query`인 개방형 공간 5,000개와 속성 3,000개. yes/no 답 제외 |
+| TextVQA train | 8,000 | 응답자의 최빈 정답을 사용하고 unknown과 unanswerable 제외 |
+| VQAv2 train | 2,000 | COCO train2014에서 셀 수 있는 대상의 개수를 묻는 질문으로, 정답에 응답자 5명 이상이 동의 |
+| TallyQA train | 2,000 | 공식 train 주석 중 같은 COCO train2014 컬렉션의 계수 질문 |
+
+수량 문항은 5~9개 2,800문항과 10~30개 1,200문항이다. 개수 질문은 `How many` 다음의 대상 명사와 질문 표현을 검사해 가격·측정값·수용 인원 질문을 거른다. 수량 두 출처는 COCO 이미지 ID를 함께 관리한다. 공식 주석과 선별 사진은 `--count-cache` 폴더에 캐시한다. [VQAv2 원본](https://visualqa.org/download.html) · [TallyQA 원본](https://github.com/manoja328/TallyQA_dataset)
+
+저장된 이미지로 검사를 다시 실행하려면 다음 명령을 사용한다. 결과에는 기존 train과 val·test 사이에서 발견된 유사 후보도 따로 집계한다.
+
+```bash
+uv run --with pyarrow python scripts/audit_dplus.py --report data/vqa/dplus_audit.json
+```
+
+실험 E는 새로 내려받지 않고 `train_plus.jsonl`에서 30,000문항을 뽑아 `train_e.jsonl`과 `train_e_stats.json`을 만든다. seed가 같으면 결과가 같다(sha256 `4f0cdad4…`).
+
+```bash
+python scripts/make_e_split.py
+```
+
 자주 쓰는 옵션:
 
 | 옵션 | 설명 |
 |---|---|
 | `--out data/vqa` | 저장 폴더 |
-| `--steps` | `train`(보강 포함), `test`, `dedup` 중 실행할 작업을 선택한다 |
+| `--steps` | `train`(보강 포함), `test`, `dedup`, `plus`(D+만 추가 생성) 중 실행할 작업을 선택한다 |
 | `--overwrite` | 선택한 결과 파일이 이미 있을 때 다시 생성한다 |
 | `--cap`, `--val-cap`, `--test-cap` | 최종 학습 목표에 적용할 선택적 상한 / 검증 상한(기본 400) / 테스트 상한(기본 200) |
 | `--sources` | 특정 출처만 생성한다. 예를 들어 `--sources gqa --out data/gqa_only`는 GQA만 읽는다 |
@@ -312,7 +354,11 @@ JSONL 한 줄의 형식:
 - `image`는 `data/vqa/` 기준 상대 경로, `answer`는 소문자 학습 타깃(수량은 숫자 문자열), `answers`는 원본 정답 후보(EM 투표·CER 분석용)다.
 - 자체 분할한 출처는 이미지 단위로 나눠 train과 val에 같은 이미지가 없다.
 - test는 `"split": "test"`, id가 `<source>_test_<qid>` 형식이다.
-- 이미지는 모두 `.jpg`로 저장한다. JPEG 원본은 바이트 그대로 두고, PNG 원본(CLEVR)만 JPEG(quality 92)로 바꾼다. Dataset이 열 때 RGB로 바꾸고 processor가 리사이즈·정규화하므로 모델 입력에는 차이가 없다. PNG로 통일해도 화질 이득은 없고 용량만 3~5배 늘어난다.
+- JPEG 원본은 바이트 그대로 저장하고 다른 이미지 형식은 RGB JPEG(quality 92)로 변환한다.
+
+**모델 입력 전처리.** [VQADataset](src/data/dataset.py)은 JSONL의 상대 경로로 이미지를 열고 RGB로 변환한다. [VQAPreprocessor](src/data/preprocess.py)는 D 설정에서 SigLIP2 processor로 이미지를 512×512로 변환·정규화하고, 질문을 토큰화해 이미지 자리 1,024개를 확보한다. 학습 시 정답과 EOS를 붙이고 해당 구간만 손실에 포함한다. [VQACollator](src/data/collator.py)는 배치 내 텍스트를 패딩하고 이미지 텐서를 쌓는다.
+
+**D+ 누수 검사 범위.** 새 후보는 기존 train·val·test 및 먼저 채택한 추가 사진 전체와 비교한다. 동일 경로와 문항 ID를 제외하고 64비트 dHash 거리 ≤4, pHash 거리 ≤6, 또는 두 거리 모두 ≤10인 사진도 제외한다. val·test에는 pHash ≤8 또는 두 거리 모두 ≤12의 추가 기준을 적용한다. 검증 단계에서 저장된 JPEG를 다시 열어 파일 SHA-256과 RGB 픽셀 SHA-256까지 비교한다. 기존 54,726문항에 대한 이전 육안 대조에서는 val과 3쌍, test와 1쌍의 유사 촬영 장면이 있었다. [검증 결과](data/manifests/dplus_audit.json)
 
 ## 5. 평가 방법
 

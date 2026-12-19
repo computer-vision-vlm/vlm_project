@@ -70,4 +70,5 @@ def read_training_pool(writer, args):
             writer.rng.shuffle(qs)
             for typ, r in qs:
                 writer.add(source="gqa", typ=typ, image_id=img["id"], data=img_bytes(img["image"]),
-                      question=r["question"], answer=r["answer"], qid=r["id"])
+                      question=r["question"], answer=r["answer"], qid=r["id"],
+                      kind=rules.spatial_answer_kind(r["answer"]) if typ == "spatial" else None)
